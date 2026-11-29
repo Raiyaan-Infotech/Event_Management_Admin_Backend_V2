@@ -26,6 +26,8 @@ async function startServer() {
     require('./services/eventNotificationScheduler.service').start();
     // QR joiners waiting for guest-limit room: let them in once there is room.
     require('./services/participantWaitlist.service').start();
+    // Message Templates that fire on a date (reminders, digests, plan expiry).
+    require('./services/organizerNotificationScheduler.service').start();
 
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);

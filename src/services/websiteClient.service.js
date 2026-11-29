@@ -212,6 +212,7 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
 
     require('./notificationEmail.service').notifyEmail('account_registered', {
         to: created.email,
+        clientId: created.id,
         values: { client_name: created.name, email: created.email, account_status: 'Active' },
     });
 
@@ -384,6 +385,7 @@ const create = async (data, userId = null, companyId = undefined) => {
     // Admin-made account: the client has never seen the password, so the email carries it.
     require('./notificationEmail.service').notifyEmail('account_created_by_admin', {
         to: payload.email,
+        clientId: created.id,
         values: { client_name: payload.name, email: payload.email, temp_password: data.password, account_status: 'Active' },
     });
     return WebsiteClient.findByPk(created.id, { include: VENDOR_INCLUDE });
@@ -424,8 +426,11 @@ const update = async (id, data, userId = null, companyId = undefined) => {
     return WebsiteClient.findByPk(id, { include: VENDOR_INCLUDE });
 };
 
-const updateStatus = async (id, is_active, userId = null, companyId = undefined) =>
-    baseService.update(
+const STATUS_TEXT = { 0: 'Inactive', 1: 'Active', 2: 'Blocked' };
+
+const updateStatus = async (id, is_active, userId = null, companyId = undefined) => {
+    const before = await WebsiteClient.findByPk(id, { attributes: ['id', 'name', 'email', 'is_active'] });
+    const result = await baseService.update(
         WebsiteClient,
         MODEL_NAME,
         id,
@@ -435,6 +440,13 @@ const updateStatus = async (id, is_active, userId = null, companyId = undefined)
         userId,
         companyId
     );
+    if (before && Number(before.is_active) !== Number(is_active)) {
+        require('./notificationEmail.service').notifyClient('account_status_changed', before, {
+            values: { account_status: STATUS_TEXT[Number(is_active)] || String(is_active) },
+        });
+    }
+    return result;
+};
 
 /**
  * `uniqueFields: ['email']` is the important part.
@@ -454,10 +466,15 @@ const updateStatus = async (id, is_active, userId = null, companyId = undefined)
  * simply signs up again and gets a working account — no restore, no admin
  * having to switch anything back on.
  */
-const deleteById = async (id, userId = null, companyId = undefined) =>
-    baseService.remove(WebsiteClient, MODEL_NAME, id, userId, companyId, {
+const deleteById = async (id, userId = null, companyId = undefined) => {
+    // Read first: removal stamps the email, and the goodbye mail needs the real one.
+    const before = await WebsiteClient.findByPk(id, { attributes: ['id', 'name', 'email'] });
+    const result = await baseService.remove(WebsiteClient, MODEL_NAME, id, userId, companyId, {
         uniqueFields: ['email'],
     });
+    if (before) require('./notificationEmail.service').notifyClient('account_deleted', before.get({ plain: true }));
+    return result;
+};
 
 /** Counts for the list header. One grouped query, not four. */
 const getStats = async (companyId = undefined) => {
@@ -738,6 +755,12 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         msg91Sms.sendOtp({ dialCode: client.dial_code, mobile: mobileDigits, code, purpose: 'login' }),
     ]);
     delivery.delivered = delivery.delivered || smsDelivery.delivered;
+    // Email copy of the code (login_otp template, when the account has an email).
+    if (client.email) {
+        require('./notificationEmail.service').notifyClient('login_otp', client, {
+            values: { otp: code, otp_minutes: String(Math.round(OTP_TTL_SECONDS / 60)) },
+        });
+    }
 
     if (!delivery.delivered) {
         // Only when nothing was sent, and never in production: without this the

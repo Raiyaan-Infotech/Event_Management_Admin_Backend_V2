@@ -1,5 +1,6 @@
 /**
- * Email channel of the Message Templates (admin Notification section).
+ * Message Templates (admin Notification section) -> sent when the scenario happens.
+ * Email (Amazon SES), In-App (bell feed) and Push (FCM) — whichever channels are ticked.
  *
  * When something happens in the app (account created, date booked, plan changed ...)
  * the code calls `notifyEmail('<trigger_key>', { to, values })`. This finds the ACTIVE
@@ -18,6 +19,7 @@ const { Op } = require('sequelize');
 const { NotificationTemplate, EventNotificationTemplatePref } = require('../models');
 const logger = require('../utils/logger');
 
+const NO_TEMPLATE = 'no active template for this trigger';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** The client portal address used for {{login_link}} and other portal links. */
@@ -41,8 +43,6 @@ const defaultValues = () => {
     };
 };
 
-const hasEmail = (t) => Array.isArray(t.channels) && t.channels.includes('email');
-
 const findTemplate = async (triggerKey, eventCategoryId) => {
     const where = { trigger_key: triggerKey, is_active: 1 };
     if (eventCategoryId) {
@@ -61,45 +61,115 @@ const isOffForEvent = async (eventId, templateId) => {
     return Boolean(pref && !pref.enabled);
 };
 
+const hasChannel = (t, c) => Array.isArray(t.channels) && t.channels.includes(c);
+
+/** Mobile trays cut at the first newline, so push text is one line. */
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
 /**
- * Sends the trigger's email now and reports what happened:
- *   { status: 'sent' | 'skipped' | 'failed', reason?, messageId? }
+ * In-App (bell feed) + Push (FCM) part of the template, sent to the organizer's
+ * account (`clientId`). Each channel only when it is ticked on the template.
  */
-const sendTriggerEmail = async (triggerKey, { to, values = {}, eventId = null, eventCategoryId = null } = {}) => {
+const sendAppChannels = async (t, triggerKey, all, { clientId, eventId, link }) => {
+    const out = { in_app: 'skipped', push: 'skipped' };
+    if (!clientId || !t.title) return out;
+    const templates = require('./notificationTemplate.service');
+    const title = templates.fillValues(t.title, all, { blank: true });
+    const body = templates.fillValues(t.content || '', all, { blank: true });
+    const deepLink = link || t.action_url || (eventId ? `/dashboard/events/${eventId}` : '/dashboard');
+
+    if (hasChannel(t, 'in_app')) {
+        const row = await require('./clientNotification.service').notify(clientId, {
+            type: triggerKey,
+            title,
+            body,
+            eventId: eventId || null,
+            link: deepLink,
+            companyId: t.company_id || null,
+            meta: { template_id: t.id, trigger_key: triggerKey },
+        });
+        out.in_app = row ? 'sent' : 'skipped';
+    }
+    if (hasChannel(t, 'push')) {
+        try {
+            const { ClientDeviceToken } = require('../models');
+            const tokens = await ClientDeviceToken.findAll({
+                where: { website_client_id: clientId, is_active: 1 },
+                attributes: ['id', 'token'],
+            });
+            if (tokens.length) {
+                const r = await require('./pushSender.service').sendToTokens(tokens, {
+                    title,
+                    body: oneLine(body),
+                    imageUrl: t.image_url || undefined,
+                    deepLink,
+                    data: { type: triggerKey, template_id: String(t.id), ...(eventId ? { event_id: String(eventId) } : {}) },
+                });
+                out.push = `${(r || []).filter((x) => x.ok).length}/${tokens.length} devices`;
+            } else {
+                out.push = 'no device';
+            }
+        } catch (err) {
+            out.push = `failed: ${err.message}`;
+        }
+    }
+    return out;
+};
+
+/**
+ * Fires the trigger's template now on every ticked channel and reports what happened:
+ *   { status: 'sent' | 'skipped' | 'failed', reason?, email?, in_app?, push? }
+ *
+ *   to       — email address(es) for the Email channel
+ *   clientId — the organizer's account for the In-App + Push channels
+ */
+const sendTriggerEmail = async (triggerKey, {
+    to, clientId = null, values = {}, eventId = null, eventCategoryId = null, link = null,
+} = {}) => {
     const recipients = (Array.isArray(to) ? to : [to])
         .map((s) => String(s || '').trim().toLowerCase())
         .filter((s) => EMAIL_RE.test(s));
-    if (!recipients.length) return { status: 'skipped', reason: 'no recipient email' };
+    if (!recipients.length && !clientId) return { status: 'skipped', reason: 'no recipient' };
 
     const t = await findTemplate(triggerKey, eventCategoryId);
-    if (!t) return { status: 'skipped', reason: 'no active template for this trigger' };
-    if (!hasEmail(t)) return { status: 'skipped', reason: 'email not ticked on the template' };
-    if (!t.email_subject || !t.email_body) return { status: 'skipped', reason: 'template has no email subject / body' };
+    if (!t) return { status: 'skipped', reason: NO_TEMPLATE };
     if (await isOffForEvent(eventId, t.id)) return { status: 'skipped', reason: 'turned off for this event' };
 
     const templates = require('./notificationTemplate.service');
     const emailSender = require('./emailSender.service');
     const all = { ...defaultValues(), ...clean(values) };
-
-    const subject = templates.fillValues(t.email_subject, all, { blank: true });
-    const html = templates.buildEmailHtml(t, all, { blank: true });
-
     const result = { status: 'sent', sent: [], failed: [] };
-    // One mail per person, so one guest never sees another guest's address.
-    for (const addr of recipients) {
-        try {
-            const r = await emailSender.sendDirect({ to: addr, subject, body: html });
-            result.sent.push(addr);
-            result.messageId = r.messageId;
-        } catch (err) {
-            result.failed.push({ to: addr, reason: err.message });
+
+    if (!hasChannel(t, 'email')) result.email = 'not ticked';
+    else if (!t.email_subject || !t.email_body) result.email = 'no subject / body';
+    else if (!recipients.length) result.email = 'no address';
+    else {
+        const subject = templates.fillValues(t.email_subject, all, { blank: true });
+        const html = templates.buildEmailHtml(t, all, { blank: true });
+        // One mail per person, so one guest never sees another guest's address.
+        for (const addr of recipients) {
+            try {
+                const r = await emailSender.sendDirect({
+                    to: addr, subject, body: html,
+                    fromName: t.email_sender_name, fromAddress: t.email_sender_email, replyTo: t.email_reply_to,
+                });
+                result.sent.push(addr);
+                result.messageId = r.messageId;
+            } catch (err) {
+                result.failed.push({ to: addr, reason: err.message });
+            }
         }
+        result.email = `sent ${result.sent.length}, failed ${result.failed.length}`;
     }
-    if (!result.sent.length) {
-        result.status = 'failed';
-        result.reason = result.failed[0]?.reason;
+
+    Object.assign(result, await sendAppChannels(t, triggerKey, all, { clientId, eventId, link }));
+
+    const anySent = result.sent.length || result.in_app === 'sent' || /^[1-9]/.test(result.push || '');
+    if (!anySent) {
+        result.status = result.failed.length ? 'failed' : 'skipped';
+        result.reason = result.failed[0]?.reason || 'nothing to send on the ticked channels';
     }
-    logger.info?.(`[notification-email] ${triggerKey} template #${t.id}: sent ${result.sent.length}, failed ${result.failed.length}${result.reason ? ` (${result.reason})` : ''}`);
+    logger.info?.(`[notification] ${triggerKey} template #${t.id}: email ${result.email}; in-app ${result.in_app}; push ${result.push}`);
     return result;
 };
 
@@ -132,4 +202,46 @@ const money = (amount, currency = 'INR') => {
     return `${currency} ${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
 
-module.exports = { notifyEmail, sendTriggerEmail, portalUrl, money };
+/**
+ * Fire-and-forget for an organizer account: loads the client (when only an id is
+ * given) and fills {{client_name}} / {{email}} itself. Email goes to the account's
+ * address, In-App + Push to the account.
+ */
+const notifyClient = (triggerKey, client, { values = {}, to = null, fallback = null, ...opts } = {}) => {
+    setImmediate(async () => {
+        try {
+            let c = client && typeof client === 'object' ? client : null;
+            if (!c && client) {
+                const { WebsiteClient } = require('../models');
+                c = await WebsiteClient.findByPk(client, { attributes: ['id', 'name', 'email'], paranoid: false });
+            }
+            if (!c) return;
+            const r = await sendTriggerEmail(triggerKey, {
+                ...opts,
+                to: to || c.email,
+                clientId: c.id,
+                values: { client_name: c.name, email: c.email, ...values },
+            });
+            // `fallback` = the old built-in message, used only while no template exists for it.
+            if (fallback && r.reason === NO_TEMPLATE) await fallback();
+        } catch (err) {
+            logger.warn?.(`[notification] ${triggerKey} failed: ${err.message}`);
+        }
+    });
+};
+
+/** {{login_time}} {{device}} {{browser}} {{ip_location}} from a request (security emails). */
+const requestValues = (req) => {
+    const meta = req ? require('./clientSession.service').describeRequest(req) : {};
+    return {
+        login_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
+        device: meta.device_name || meta.os || 'Unknown device',
+        browser: meta.browser || 'Unknown browser',
+        ip_location: meta.ip_address || 'Unknown',
+    };
+};
+
+/** Same as notifyEmail; the name says it covers every channel. */
+const notifyTrigger = notifyEmail;
+
+module.exports = { notifyEmail, notifyTrigger, notifyClient, requestValues, sendTriggerEmail, portalUrl, money };

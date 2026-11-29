@@ -37,12 +37,17 @@ const missingVars = () => [
     !fromEmail() && 'SES_ALLOWED_DOMAINS (or SES_FROM_EMAIL)',
 ].filter(Boolean);
 
-/** The sender must be on a verified domain, else SES refuses every mail. */
-const assertSenderAllowed = () => {
+/** True when `addr` is on a verified domain (or no list is set). */
+const isAllowedSender = (addr) => {
     const domains = allowedDomains();
-    const domain = fromEmail().split('@')[1]?.toLowerCase();
-    if (domains.length && !domains.includes(domain)) {
-        throw new Error(`Sender ${fromEmail()} is not on SES_ALLOWED_DOMAINS (${domains.join(', ')}).`);
+    const domain = String(addr || '').split('@')[1]?.toLowerCase();
+    return !domains.length || domains.includes(domain);
+};
+
+/** The sender must be on a verified domain, else SES refuses every mail. */
+const assertSenderAllowed = (addr = fromEmail()) => {
+    if (!isAllowedSender(addr)) {
+        throw new Error(`Sender ${addr} is not on SES_ALLOWED_DOMAINS (${allowedDomains().join(', ')}).`);
     }
 };
 
@@ -75,9 +80,9 @@ const getClient = () => {
 };
 
 /** Quotes a display name for the From header. */
-const fromHeader = () => {
-    const name = (env('SES_FROM_NAME') || 'EventInvit').replace(/["\\\r\n]/g, '');
-    return `"${name}" <${fromEmail()}>`;
+const fromHeader = (fromName, address = fromEmail()) => {
+    const name = String(fromName || env('SES_FROM_NAME') || 'EventInvit').replace(/["\\\r\n]/g, '').slice(0, 80);
+    return `"${name}" <${address}>`;
 };
 
 /** Plain-text fallback from the HTML, so clients without HTML still read it. */
@@ -94,18 +99,20 @@ const htmlToText = (html) => String(html || '')
  * Sends one email. `to` may be a string or an array (each address gets the same mail).
  * Returns { messageId }. Throws with SES's reason on failure.
  */
-const send = async ({ to, subject, html, text, replyTo } = {}) => {
+const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress } = {}) => {
     if (!isConfigured()) {
         throw new Error(`Amazon SES is not configured on the server (missing ${missingVars().join(', ')}).`);
     }
     const list = (Array.isArray(to) ? to : [to]).map((s) => String(s || '').trim()).filter(Boolean);
     if (!list.length) throw new Error('No recipient email address.');
     if (!subject) throw new Error('The email has no subject.');
-    assertSenderAllowed();
+    // The template's Sender Email when set, else no-reply@<verified domain>.
+    const sender = String(fromAddress || '').trim().toLowerCase() || fromEmail();
+    assertSenderAllowed(sender);
 
     const reply = replyTo || env('SES_REPLY_TO');
     const input = {
-        FromEmailAddress: fromHeader(),
+        FromEmailAddress: fromHeader(fromName, sender),
         Destination: { ToAddresses: list },
         Content: {
             Simple: {
@@ -126,4 +133,4 @@ const send = async ({ to, subject, html, text, replyTo } = {}) => {
     return { messageId: out.MessageId };
 };
 
-module.exports = { isConfigured, missingVars, send, htmlToText, fromEmail };
+module.exports = { isConfigured, missingVars, send, htmlToText, fromEmail, allowedDomains, isAllowedSender };

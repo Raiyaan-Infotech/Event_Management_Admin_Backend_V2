@@ -132,6 +132,7 @@ const history = asyncHandler(async (req, res) => {
  */
 const contactSales = asyncHandler(async (req, res) => {
     const data = await invoiceService.createSalesEnquiry(req.websiteClient.id, req.body || {});
+    require('../services/notificationEmail.service').notifyClient('contact_sales_received', req.websiteClient.id);
     return ApiResponse.success(res, data, 'Enquiry received');
 });
 

@@ -86,6 +86,7 @@ const emailRequest = async (triggerKey, row, extra = {}) => {
     const to = [...new Set([client?.email, r.contact_email].filter(Boolean).map((e) => String(e).toLowerCase()))];
     require('./notificationEmail.service').notifyEmail(triggerKey, {
         to,
+        clientId: r.website_client_id,
         values: {
             client_name: client?.name || r.contact_name,
             ticket_no: r.ticket_no,

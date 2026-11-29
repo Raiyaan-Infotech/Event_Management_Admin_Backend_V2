@@ -773,7 +773,7 @@ async function recordGuestAnswer(guest, before, data, participantClientId) {
 
         const after = data.response_type;
         if (['yes', 'no', 'maybe'].includes(after) && after !== before.response_type) {
-            await notifications.notify(guest.website_client_id, {
+            rsvpService.notifyRsvpReceived(guest.website_client_id, guest, after, () => notifications.notify(guest.website_client_id, {
                 type: after === 'yes' ? 'rsvp_accepted' : after === 'no' ? 'rsvp_declined' : 'rsvp_maybe',
                 title: 'New RSVP',
                 body: `${guest.name} ${RESPONSE_WORD[after]} your invitation.`,
@@ -781,7 +781,7 @@ async function recordGuestAnswer(guest, before, data, participantClientId) {
                 guestId: guest.id,
                 link: `/dashboard/rsvps/${guest.id}`,
                 meta: { response: after, source: 'guest' },
-            });
+            }));
         }
     } catch (err) {
         logger.error?.('[guestRegistration.rsvp] history/notification not written:', err.message);

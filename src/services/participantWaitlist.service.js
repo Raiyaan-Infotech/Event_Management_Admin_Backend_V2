@@ -53,6 +53,39 @@ const positionOf = async (eventId, clientId) => {
 const notifyHost = async (event) => {
     try {
         const n = await countWaiting(event.website_client_id);
+        /*
+          Message Templates: the FIRST person queued means the plan's guest limit was
+          just reached (guest_limit_reached); each later one is registration_pending.
+          The built-in message below is only the fallback while no template is active.
+        */
+        const owner = await WebsiteClient.findByPk(event.website_client_id, { attributes: ['id', 'name', 'email', 'subscription_plan_id'] });
+        if (owner) {
+            const { SubscriptionPlan } = require('../models');
+            const plan = owner.subscription_plan_id
+                ? await SubscriptionPlan.findByPk(owner.subscription_plan_id, { attributes: ['max_guests_per_event'] }).catch(() => null)
+                : null;
+            const mail = require('./notificationEmail.service');
+            mail.notifyClient(n <= 1 ? 'guest_limit_reached' : 'registration_pending', owner, {
+                eventId: event.id,
+                eventCategoryId: event.event_category_id,
+                link: '/dashboard/billing',
+                values: {
+                    event_name: event.title || event.name || 'your event',
+                    waiting_count: String(n),
+                    max_guests: plan?.max_guests_per_event != null ? String(plan.max_guests_per_event) : '',
+                    chat_link: `${mail.portalUrl()}/dashboard/billing`,
+                },
+                fallback: () => legacyHostNotice(event, n),
+            });
+        }
+    } catch (err) {
+        logger.warn?.('[waitlist] host notice failed (non-fatal):', err.message);
+    }
+};
+
+/** The built-in "participants are waiting" bell + push (used when no template is active). */
+const legacyHostNotice = async (event, n) => {
+    try {
         const people = n === 1 ? '1 participant is' : `${n} participants are`;
         const title = 'Participants are waiting';
         const body = `${people} waiting to join ${event.name || 'your event'}. Your plan's guest limit is full — please upgrade your plan to let them in.`;

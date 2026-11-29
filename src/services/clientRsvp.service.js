@@ -681,8 +681,7 @@ const update = async (clientId, id, body = {}) => {
     // Fires on the TRANSITION only — see clientGuest.service. Editing a table
     // number for somebody who had already accepted must not write a second one.
     const after = guest.response_type;
-    if (after !== before && ['yes', 'no', 'maybe'].includes(after)) {
-        notifications.notify(clientId, {
+    if (after !== before && ['yes', 'no', 'maybe'].includes(after)) notifyRsvpReceived(clientId, guest, after, () => notifications.notify(clientId, {
             type: after === 'yes' ? 'rsvp_accepted' : after === 'no' ? 'rsvp_declined' : 'rsvp_maybe',
             title: 'RSVP updated',
             body: `${guest.name}'s response was changed to ${after === 'yes' ? 'accepted' : after === 'no' ? 'declined' : 'maybe'}.`,
@@ -690,8 +689,7 @@ const update = async (clientId, id, body = {}) => {
             guestId: guest.id,
             link: `/dashboard/rsvps/${guest.id}`,
             meta: { response: after, source: 'manual' },
-        });
-    }
+        }));
 
     return getById(clientId, id);
 };
@@ -782,7 +780,37 @@ const exportRows = async (clientId, query = {}) => {
     };
 };
 
+/**
+ * rsvp_received template (Email + In-App + Push to the event owner). `legacy` is the
+ * old built-in bell message, sent only while no rsvp_received template is active.
+ */
+const notifyRsvpReceived = (ownerClientId, guest, response, legacy) => {
+    setImmediate(async () => {
+        try {
+            const { Event } = require('../models');
+            const ev = await Event.findByPk(guest.event_id, { attributes: ['id', 'name', 'event_category_id'] });
+            const mail = require('./notificationEmail.service');
+            mail.notifyClient('rsvp_received', ownerClientId, {
+                eventId: guest.event_id,
+                eventCategoryId: ev?.event_category_id,
+                link: `/dashboard/rsvps/${guest.id}`,
+                values: {
+                    guest_name: guest.name,
+                    event_name: ev?.title || ev?.name || 'your event',
+                    rsvp_status: response === 'yes' ? 'Accepted' : response === 'no' ? 'Declined' : 'Maybe',
+                    guest_count: String(Number(guest.party_size || 1) + Number(guest.plus_one_count || 0)),
+                    chat_link: `${mail.portalUrl()}/dashboard/rsvps/${guest.id}`,
+                },
+                fallback: legacy,
+            });
+        } catch (err) {
+            console.error('[rsvp_received] not sent:', err.message);
+        }
+    });
+};
+
 module.exports = {
+    notifyRsvpReceived,
     list,
     getStats,
     getById,

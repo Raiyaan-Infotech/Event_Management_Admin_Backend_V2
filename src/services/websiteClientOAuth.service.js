@@ -550,6 +550,10 @@ const sendMobileOtp = async ({ token, dialCode, mobile }) => {
 
     // The delivery seam. Replace this line with the SMS call and everything
     // else in this flow keeps working unchanged.
+    // Meanwhile the code also goes by email when the mobile_verify_otp template is active.
+    require('./notificationEmail.service').notifyClient('mobile_verify_otp', client, {
+        values: { otp: code, otp_minutes: String(Math.round(OTP_TTL_SECONDS / 60)) },
+    });
     logger.info?.(`[OTP] website_client ${client.id} -> ${dialCode}${digits}: ${code} (NOT SENT — no SMS provider)`);
 
     const echo =

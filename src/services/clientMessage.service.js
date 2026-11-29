@@ -797,7 +797,7 @@ const send = async (client, body = {}) => {
     }
 
     // Fire and forget — a failed feed row must not fail a send that happened.
-    notifications.notify(client.id, {
+    const legacyFeed = () => notifications.notify(client.id, {
         type: scheduledAt ? 'campaign_scheduled' : 'campaign_sent',
         title: scheduledAt ? 'Message scheduled' : `${CHANNEL_LABEL[channel]} message sent`,
         body: scheduledAt
@@ -808,6 +808,26 @@ const send = async (client, body = {}) => {
         link: `/dashboard/messages/${campaign.id}`,
         meta: { channel, recipients: eligible.length, delivered: Boolean(state?.enabled) },
     });
+    if (scheduledAt) {
+        legacyFeed();
+    } else {
+        // invitation_delivery_report template; the built-in "message sent" row only when it has none.
+        const mail = require('./notificationEmail.service');
+        const delivered = deliveryOutcome ? deliveryOutcome.delivered : (state?.enabled ? eligible.length : 0);
+        mail.notifyClient('invitation_delivery_report', client, {
+            eventId: event.id,
+            eventCategoryId: event.event_category_id,
+            link: `/dashboard/messages/${campaign.id}`,
+            values: {
+                event_name: event.title || event.name,
+                sent: String(eligible.length),
+                delivered: String(delivered),
+                failed: String(deliveryOutcome ? deliveryOutcome.failed : eligible.length - delivered),
+                event_link: `${mail.portalUrl()}/dashboard/messages/${campaign.id}`,
+            },
+            fallback: legacyFeed,
+        });
+    }
 
     return {
         campaign: shapeCampaign(campaign, { event }),

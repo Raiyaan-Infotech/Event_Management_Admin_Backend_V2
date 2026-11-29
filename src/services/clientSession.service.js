@@ -85,9 +85,34 @@ const transportOf = (req) => (
  * row, so the token carries its own primary key. That is what makes revocation
  * a lookup instead of a token-format change.
  */
+/**
+ * new_device_login: the account has signed in before, but never with this
+ * device + browser. The very first sign-in is not "new device".
+ */
+const warnIfNewDevice = async (client, meta, req) => {
+    const seen = await ClientSession.findAll({
+        where: { website_client_id: client.id },
+        attributes: ['device_name', 'browser'],
+        order: [['id', 'DESC']],
+        limit: 50,
+    });
+    if (!seen.length) return;
+    const same = seen.some((r) => (r.device_name || null) === (meta.device_name || null)
+        && (r.browser || null) === (meta.browser || null));
+    if (same) return;
+    const mail = require('./notificationEmail.service');
+    mail.notifyClient('new_device_login', client.id, { values: mail.requestValues(req) });
+};
+
 const issueSession = async ({ client, req, trustDevice = false, transaction = null }) => {
     const jti = randomUUID();
     const meta = describeRequest(req);
+
+    // A real sign-in (not a token rotation) from a device this account never used -> security notice.
+    // Read BEFORE this session's row is written, or it would find itself.
+    if (!transaction && client?.id) {
+        await warnIfNewDevice(client, meta, req).catch(() => {});
+    }
 
     const session = await ClientSession.create({
         website_client_id: client.id,

@@ -58,7 +58,7 @@ const IN_APP_CONTENT_MAX = 500;
 const WRITABLE_FIELDS = [
     'name', 'template_type', 'description', 'trigger_key', 'audience', 'notification_category_id', 'event_category_id',
     'title', 'content', 'image_url', 'action_url', 'channels', 'is_active', 'sort_order',
-    'email_subject', 'email_preheader', 'email_heading', 'email_body',
+    'email_subject', 'email_sender_name', 'email_sender_email', 'email_reply_to', 'email_preheader', 'email_heading', 'email_body',
     'email_button_label', 'email_button_url', 'email_footer',
     'whatsapp_template_name', 'whatsapp_category', 'whatsapp_header_type', 'whatsapp_header_text',
     'whatsapp_body', 'whatsapp_footer', 'whatsapp_buttons', 'sample_values',
@@ -67,7 +67,7 @@ const WRITABLE_FIELDS = [
 /** Text fields: trimmed, '' stored as NULL. */
 const TEXT_FIELDS = [
     'description', 'title', 'content', 'image_url', 'action_url',
-    'email_subject', 'email_preheader', 'email_heading', 'email_body',
+    'email_subject', 'email_sender_name', 'email_sender_email', 'email_reply_to', 'email_preheader', 'email_heading', 'email_body',
     'email_button_label', 'email_button_url', 'email_footer',
     'whatsapp_template_name', 'whatsapp_header_text', 'whatsapp_body', 'whatsapp_footer',
 ];
@@ -192,6 +192,20 @@ const validateChannels = (t) => {
 
     if (ch.includes('email')) {
         if (!t.email_subject) throw ApiError.badRequest('Email: a subject is required.');
+        if (!t.email_sender_name) throw ApiError.badRequest('Email: a sender name is required.');
+        if (t.email_sender_name.length > 80) throw ApiError.badRequest('Email: the sender name must be 80 characters or fewer.');
+        if (!t.email_sender_email) throw ApiError.badRequest('Email: a sender email is required.');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t.email_sender_email) || t.email_sender_email.length > 150) {
+            throw ApiError.badRequest('Email: enter a valid sender email address.');
+        }
+        const ses = require('./sesMailer.service');
+        if (!ses.isAllowedSender(t.email_sender_email)) {
+            throw ApiError.badRequest(`Email: the sender email must end with @${ses.allowedDomains().join(' or @')} (the verified sending domain).`);
+        }
+        if (!t.email_reply_to) throw ApiError.badRequest('Email: a reply-to email is required.');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t.email_reply_to) || t.email_reply_to.length > 150) {
+            throw ApiError.badRequest('Email: enter a valid reply-to email address.');
+        }
         if (!t.email_body || !String(t.email_body).replace(/<[^>]*>/g, '').trim()) {
             throw ApiError.badRequest('Email: the email body is required.');
         }
@@ -263,6 +277,8 @@ const normalizePayload = async (payload) => {
     if (payload.whatsapp_category !== undefined) {
         payload.whatsapp_category = payload.whatsapp_category ? String(payload.whatsapp_category).toLowerCase() : null;
     }
+    if (payload.email_reply_to) payload.email_reply_to = payload.email_reply_to.toLowerCase();
+    if (payload.email_sender_email) payload.email_sender_email = payload.email_sender_email.toLowerCase();
     if (payload.whatsapp_template_name) payload.whatsapp_template_name = payload.whatsapp_template_name.toLowerCase();
     if (payload.whatsapp_header_type !== undefined) payload.whatsapp_header_type = payload.whatsapp_header_type || 'none';
     if (payload.whatsapp_buttons !== undefined) payload.whatsapp_buttons = normalizeButtons(payload.whatsapp_buttons);
@@ -471,6 +487,9 @@ const testSend = async (id, body = {}, companyId = undefined) => {
                     to,
                     subject: `[TEST] ${fill(t.email_subject, values)}`,
                     body: buildEmailHtml(t, values),
+                    fromName: t.email_sender_name,
+                    fromAddress: t.email_sender_email,
+                    replyTo: t.email_reply_to,
                     companyId,
                 });
                 results.email = { status: 'sent', message: `Sent to ${to}.` };

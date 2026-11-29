@@ -58,6 +58,10 @@ const revokeOtherSessions = asyncHandler(async (req, res) => {
         req.sessionJti,
         'revoked_all',
     );
+    if (count) {
+        const mail = require('../services/notificationEmail.service');
+        mail.notifyClient('sessions_revoked', req.websiteClient.id, { values: mail.requestValues(req) });
+    }
     logger.logRequest(req, `Client revoked ${count} other sessions`);
 
     const sessions = await sessionService.listSessions(req.websiteClient.id, req.sessionJti);
@@ -134,6 +138,10 @@ const confirmTwoFactor = asyncHandler(async (req, res) => {
         setDeviceTrustCookie(res, generateDeviceTrustToken(req.websiteClient, confirmedAt));
     }
 
+    const mail = require('../services/notificationEmail.service');
+    mail.notifyClient('two_factor_changed', req.websiteClient.id, {
+        values: { ...mail.requestValues(req), account_status: 'turned on' },
+    });
     logger.logRequest(req, `Client 2FA enabled: ${req.websiteClient.id}`);
     return ApiResponse.success(res, {
         ...result,
@@ -154,6 +162,10 @@ const disableTwoFactor = asyncHandler(async (req, res) => {
       until this browser's next login.
     */
     clearDeviceTrustCookie(res);
+    const mail = require('../services/notificationEmail.service');
+    mail.notifyClient('two_factor_changed', req.websiteClient.id, {
+        values: { ...mail.requestValues(req), account_status: 'turned off' },
+    });
     logger.logRequest(req, `Client 2FA disabled: ${req.websiteClient.id}`);
     return ApiResponse.success(res, result, 'Two-factor authentication is off');
 });

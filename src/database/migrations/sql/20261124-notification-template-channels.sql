@@ -29,3 +29,9 @@ ALTER TABLE `notification_templates` MODIFY COLUMN `content` text COLLATE utf8mb
 -- The old notification category stays for existing rows but is no longer required.
 ALTER TABLE `notification_templates` ADD COLUMN `template_type` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'transactional' COMMENT 'transactional | campaign | custom' AFTER `name`;
 ALTER TABLE `notification_templates` MODIFY COLUMN `notification_category_id` int unsigned DEFAULT NULL;
+-- Follow-up (Jamal, 2026-11-29): Email step = mockup's Sender Name * + Reply-To Email * per template.
+-- The From ADDRESS is not on the template: SES sends only from the verified domain (sesMailer.service.js).
+ALTER TABLE `notification_templates` ADD COLUMN `email_sender_name` varchar(80) COLLATE utf8mb4_unicode_ci DEFAULT NULL AFTER `email_subject`;
+ALTER TABLE `notification_templates` ADD COLUMN `email_reply_to` varchar(150) COLLATE utf8mb4_unicode_ci DEFAULT NULL AFTER `email_sender_name`;
+-- Follow-up (Jamal, 2026-11-29): per-template Sender Email (From address). Must be on SES_ALLOWED_DOMAINS.
+ALTER TABLE `notification_templates` ADD COLUMN `email_sender_email` varchar(150) COLLATE utf8mb4_unicode_ci DEFAULT NULL AFTER `email_sender_name`;

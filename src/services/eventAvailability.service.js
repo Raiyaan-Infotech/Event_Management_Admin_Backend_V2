@@ -537,6 +537,21 @@ const dayAction = async (configId, date, body = {}, userId = null) => {
     } else {
         throw ApiError.badRequest('Unknown action.');
     }
+    // A date someone already booked was disabled / removed -> tell each of them (booked_date_changed).
+    if (action === 'disable' || action === 'remove') {
+        loadBookings(d, d).then((rows) => {
+            const mail = require('./notificationEmail.service');
+            for (const b of rows) {
+                mail.notifyClient('booked_date_changed', b.website_client_id, {
+                    values: {
+                        booking_id: `BK-${b.booking_id}`,
+                        event_date: b.end_date && b.end_date !== b.start_date ? `${b.start_date} to ${b.end_date}` : b.start_date,
+                        admin_note: reason || (action === 'disable' ? 'This date was disabled.' : 'This date was removed.'),
+                    },
+                });
+            }
+        }).catch(() => {});
+    }
     return dayDetails(config.id, d);
 };
 

@@ -633,6 +633,7 @@ const createEvent = async (clientId, body) => {
         const mail = require('./notificationEmail.service');
         mail.notifyEmail('event_created', {
             to: client.email,
+            clientId: client.id,
             eventId: created.id,
             eventCategoryId: created.event_category_id,
             values: {
@@ -1663,6 +1664,7 @@ const updateEvent = async (clientId, eventId, body) => {
         await eventAvailability.markExceptionsUsed(availability.usedRequestIds, event.id);
     }
 
+    const statusBefore = event.status;
     // Editing does NOT reissue the QR: it is bound to the event id, a scan reads
     // the live event, and a code already printed or shared must keep matching.
     // Only an event that somehow has no code yet is given one.
@@ -1678,7 +1680,30 @@ const updateEvent = async (clientId, eventId, body) => {
         });
     }
 
+    // Status changed: draft -> live = event_published; -> cancelled = event_cancelled_organizer.
+    if (event.status !== statusBefore) notifyEventStatus(clientId, event, statusBefore);
+
     return getEventById(clientId, eventId);
+};
+
+const notifyEventStatus = (clientId, event, statusBefore) => {
+    const key = event.status === 'cancelled'
+        ? 'event_cancelled_organizer'
+        : statusBefore === 'draft' && event.status === 'upcoming' ? 'event_published' : null;
+    if (!key) return;
+    const mail = require('./notificationEmail.service');
+    const link = `${mail.portalUrl()}/dashboard/events/${event.id}`;
+    mail.notifyClient(key, clientId, {
+        eventId: event.id,
+        eventCategoryId: event.event_category_id,
+        values: {
+            event_name: event.title || event.name,
+            event_date: event.end_date && event.end_date !== event.start_date
+                ? `${event.start_date} to ${event.end_date}` : event.start_date,
+            event_link: link,
+            qr_link: link,
+        },
+    });
 };
 
 /**

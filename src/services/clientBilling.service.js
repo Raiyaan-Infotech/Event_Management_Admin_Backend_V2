@@ -831,6 +831,7 @@ const changePlan = async (clientId, planId) => {
     const fromPlan = await SubscriptionPlan.findByPk(fromPlanId, { attributes: ['name'] }).catch(() => null);
     notifyEmail('plan_changed', {
         to: client.email,
+        clientId: client.id,
         values: {
             client_name: client.name,
             old_plan: fromPlan?.name || 'your previous plan',
@@ -842,6 +843,7 @@ const changePlan = async (clientId, planId) => {
     if (invoice) {
         notifyEmail('invoice_generated', {
             to: client.email,
+            clientId: client.id,
             values: {
                 client_name: client.name,
                 plan_name: plan.name,
@@ -861,6 +863,18 @@ const changePlan = async (clientId, planId) => {
  * tearing the entitlement away — somebody who has paid through June has June.
  * The entitlement is cleared by `reconcile` once that date passes.
  */
+/** plan_cancelled template covers both "cancelled" and "resumed". */
+const notifyPlanCancelled = async (clientId, subscription, status) => {
+    const plan = await SubscriptionPlan.findByPk(subscription.subscription_plan_id, { attributes: ['name'] }).catch(() => null);
+    require('./notificationEmail.service').notifyClient('plan_cancelled', clientId, {
+        values: {
+            old_plan: plan?.name || 'your plan',
+            account_status: status,
+            end_date: subscription.current_period_end,
+        },
+    });
+};
+
 const cancelSubscription = async (clientId, { reason, comments } = {}) => {
     const { subscription } = await getCurrentSubscription(clientId);
     if (!subscription) throw ApiError.badRequest('There is no active subscription to cancel.');
@@ -890,6 +904,7 @@ const cancelSubscription = async (clientId, { reason, comments } = {}) => {
             : 'Subscription cancelled',
         actor: 'client',
     });
+    notifyPlanCancelled(clientId, subscription, 'Cancelled');
 
     return getOverview(clientId);
 };
@@ -925,6 +940,7 @@ const resumeSubscription = async (clientId) => {
         description: 'Subscription resumed',
         actor: 'client',
     });
+    notifyPlanCancelled(clientId, subscription, 'Resumed');
 
     return getOverview(clientId);
 };
@@ -1048,6 +1064,7 @@ const checkout = async (clientId, body = {}) => {
     const { notifyEmail, money } = require('./notificationEmail.service');
     notifyEmail('payment_success', {
         to: client.email,
+        clientId: client.id,
         values: {
             client_name: client.name,
             plan_name: plan.name,

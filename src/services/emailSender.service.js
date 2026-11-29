@@ -230,14 +230,14 @@ const sendEmail = async (templateSlug, options = {}) => {
 
 const sendDirect = async (options = {}) => {
   try {
-    const { to, subject, body, configId, companyId = undefined } = options;
+    const { to, subject, body, configId, companyId = undefined, fromName, replyTo, fromAddress } = options;
 
     if (!to || !subject || !body) {
       throw ApiError.badRequest("to, subject, and body are required");
     }
 
     if (useSes(configId)) {
-      const r = await sesMailer.send({ to, subject, html: body });
+      const r = await sesMailer.send({ to, subject, html: body, fromName, replyTo, fromAddress });
       return { success: true, messageId: r.messageId, provider: "ses" };
     }
 

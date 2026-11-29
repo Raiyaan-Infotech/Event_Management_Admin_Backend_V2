@@ -281,6 +281,13 @@ function methodLabel(j) {
     return titleCase(j.method_type) || 'Payment method';
 }
 
+/** payment_method_changed notice (added / removed). */
+function notifyMethodChanged(client, j) {
+    require('./notificationEmail.service').notifyClient('payment_method_changed', client.id, {
+        values: { card_last4: j.last4 || j.account_last4 || methodLabel(j) },
+    });
+}
+
 function shape(row) {
     const j = row.toJSON ? row.toJSON() : row;
     const expired = isExpired(j);
@@ -455,7 +462,7 @@ const addPaymentMethod = async (client, body = {}) => {
         };
     }
 
-    return sequelize.transaction(async (t) => {
+    const saved = await sequelize.transaction(async (t) => {
         const makeDefault = count === 0 || body.is_default === true || body.is_default === 'true';
 
         if (makeDefault) await clearDefault(client.id, t);
@@ -469,6 +476,8 @@ const addPaymentMethod = async (client, body = {}) => {
 
         return shape(row);
     });
+    notifyMethodChanged(client, saved);
+    return saved;
 };
 
 /**
@@ -511,6 +520,7 @@ const setDefaultPaymentMethod = async (client, id) => {
 const removePaymentMethod = async (client, id) => {
     const row = await findOwned(client, id);
     const wasDefault = Boolean(row.is_default);
+    const removed = row.toJSON();
 
     await sequelize.transaction(async (t) => {
         await row.update({ is_default: false, status: 'removed' }, { transaction: t });
@@ -528,6 +538,7 @@ const removePaymentMethod = async (client, id) => {
             }
         }
     });
+    notifyMethodChanged(client, removed);
 
     return listPaymentMethods(client);
 };

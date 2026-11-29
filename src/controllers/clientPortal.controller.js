@@ -133,6 +133,8 @@ const changeMyPassword = asyncHandler(async (req, res) => {
         req.sessionJti,
         'password_change',
     );
+    const mail = require('../services/notificationEmail.service');
+    mail.notifyClient('password_changed', req.websiteClient.id, { values: mail.requestValues(req) });
     logger.logRequest(req, `Client password changed: ${req.websiteClient.id} (${revoked} sessions revoked)`);
     return ApiResponse.success(res, { signed_out_sessions: revoked }, revoked
         ? `Password updated. You have been signed out on ${revoked} other ${revoked === 1 ? 'device' : 'devices'}.`

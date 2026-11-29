@@ -71,6 +71,12 @@ module.exports = (sequelize) => {
         },
         // ── Email channel ──────────────────────────────────────────────
         email_subject: { type: DataTypes.STRING(200), allowNull: true },
+        /** Mockup "Sender Name" — the From display name. The address comes from the SES domain. */
+        email_sender_name: { type: DataTypes.STRING(80), allowNull: true },
+        /** Mockup "Reply-To Email" — where the reader's reply goes. */
+        email_reply_to: { type: DataTypes.STRING(150), allowNull: true },
+        /** Sender Email — the From address. Must be on the verified SES domain (SES_ALLOWED_DOMAINS). */
+        email_sender_email: { type: DataTypes.STRING(150), allowNull: true },
         email_preheader: { type: DataTypes.STRING(200), allowNull: true },
         email_heading: { type: DataTypes.STRING(200), allowNull: true },
         /** HTML body with {{var}} placeholders. */

@@ -740,9 +740,25 @@ const updateMe = async (clientId, data = {}) => {
         }
     }
 
+    const before = { email: client.email, mobile: client.mobile };
     // `hooks: false` would skip the password hook, but there is no password in
     // this patch and leaving hooks on keeps beforeValidate's email normalising.
     await client.update(patch);
+
+    // Email / mobile changed -> security notice, to the OLD and the new address.
+    const emailChanged = patch.email !== undefined && patch.email !== before.email;
+    const mobileChanged = patch.mobile !== undefined && (patch.mobile || null) !== (before.mobile || null);
+    if (emailChanged || mobileChanged) {
+        const mail = require('./notificationEmail.service');
+        mail.notifyClient('contact_details_changed', { id: client.id, name: client.name, email: client.email }, {
+            to: [...new Set([before.email, client.email].filter(Boolean))],
+            values: {
+                ...mail.requestValues(null),
+                old_email: emailChanged ? before.email || '—' : before.mobile || '—',
+                new_email: emailChanged ? client.email : patch.mobile || '—',
+            },
+        });
+    }
     return getMe(clientId);
 };
 
@@ -850,6 +866,8 @@ const deleteMyAccount = async (clientId, { password, confirm_email: confirmEmail
         }
     }
 
+    // Captured before the address is freed below — the goodbye mail needs the real one.
+    const goodbye = { id: client.id, name: client.name, email: client.email };
     await client.update({
         // Only stamp an address that exists. A NULL email does not hold the
         // unique index hostage — MySQL permits many NULLs — so freeing it is
@@ -858,6 +876,7 @@ const deleteMyAccount = async (clientId, { password, confirm_email: confirmEmail
         is_active: 0,
     });
     await client.destroy();
+    require('./notificationEmail.service').notifyClient('account_deleted', goodbye);
     return true;
 };
 

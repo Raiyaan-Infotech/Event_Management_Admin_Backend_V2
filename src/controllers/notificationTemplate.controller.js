@@ -17,6 +17,9 @@ const getSystemTriggers = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, {
         triggers: notificationTemplateService.getSystemTriggers(),
         sections: notificationTemplateService.getSections(),
+        // Sender Email must be on one of these (SES verified domains).
+        email_sender_domains: require('../services/sesMailer.service').allowedDomains(),
+        default_sender_email: require('../services/sesMailer.service').fromEmail(),
     });
 });
 
