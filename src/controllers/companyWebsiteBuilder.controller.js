@@ -1669,6 +1669,23 @@ const getVideoTutorialById = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, parseRow(rows[0]), 'Video tutorial details retrieved');
 });
 
+/*
+ * Video tutorials (2026-11-30 load test): the admin form sent the whole MP4 as a base64
+ * data URL and it was stored IN the database (~2 MB per row, 4 MB list response). Any
+ * data URL in video_file_url / thumbnail_url is now uploaded to media storage (S3) and
+ * only its URL is saved.
+ */
+const storeTutorialMedia = async (body, companyId) => {
+    const media = require('../services/media.service');
+    const out = { ...body };
+    for (const [field, name] of [['video_file_url', 'tutorial-video'], ['thumbnail_url', 'tutorial-thumbnail']]) {
+        if (typeof out[field] === 'string' && out[field].startsWith('data:')) {
+            out[field] = await media.uploadDataUri(out[field], { folder: 'website-builder/video-tutorials', originalName: name }, companyId);
+        }
+    }
+    return out;
+};
+
 const createVideoTutorial = asyncHandler(async (req, res) => {
     const companyId = getCompanyId(req);
     const {
@@ -1676,7 +1693,7 @@ const createVideoTutorial = asyncHandler(async (req, res) => {
         video_source, video_url, video_file_url, duration_seconds,
         difficulty_level_id, tutorial_type_id, key_takeaways, thumbnail_url,
         is_featured, publish_date, sort_order, is_active,
-    } = req.body || {};
+    } = await storeTutorialMedia(req.body || {}, companyId);
 
     let parsedTags = [];
     if (Array.isArray(tags_json)) {
@@ -1733,7 +1750,7 @@ const updateVideoTutorial = asyncHandler(async (req, res) => {
         video_source, video_url, video_file_url, duration_seconds,
         difficulty_level_id, tutorial_type_id, key_takeaways, thumbnail_url,
         is_featured, publish_date, sort_order, is_active,
-    } = req.body || {};
+    } = await storeTutorialMedia(req.body || {}, companyId);
 
     let parsedTags = undefined;
     if (Array.isArray(tags_json)) {

@@ -194,6 +194,7 @@ const getDistricts = async (stateId, query = {}) => {
 
   return baseService.getAll(District, 'District', query, {
     separateCount: true,
+    cacheCount: 5 * 60 * 1000, // totals refresh every 5 min, or at once after a change
     searchFields: ['name', 'slug'],
     sortableFields: ['created_at', 'name', 'sort_order'],
     where,
@@ -212,6 +213,7 @@ const getDistrictById = async (id) => {
 };
 
 const createDistrict = async (data, userId = null) => {
+  baseService.clearCountCache('District');
   try {
     const state = await State.findByPk(data.state_id);
     if (!state) throw ApiError.badRequest('Invalid state');
@@ -247,6 +249,7 @@ const createDistrict = async (data, userId = null) => {
 };
 
 const updateDistrict = async (id, data, userId = null) => {
+  baseService.clearCountCache('District');
   if (data.is_default) {
     await District.update({ is_default: 0 }, { where: { id: { [Op.ne]: id } } });
   }
@@ -269,6 +272,7 @@ const updateDistrict = async (id, data, userId = null) => {
 };
 
 const deleteDistrict = async (id, userId = null) => {
+  baseService.clearCountCache('District');
   return baseService.remove(District, 'District', id, userId, undefined, { uniqueFields: ['slug', 'name'] });
 };
 
@@ -306,6 +310,7 @@ const getCities = async (districtId, query = {}) => {
   }
   return baseService.getAll(City, 'City', query, {
     separateCount: true,
+    cacheCount: 5 * 60 * 1000, // totals refresh every 5 min, or at once after a change
     searchFields: ['name', 'pincode'],
     sortableFields: ['created_at', 'name', 'pincode'],
     where,
@@ -337,6 +342,7 @@ const getCityById = async (id) => {
 };
 
 const createCity = async (data, userId = null) => {
+  baseService.clearCountCache('City');
   try {
     const district = await District.findByPk(data.city_id);
     if (!district) throw ApiError.badRequest('Invalid district');
@@ -358,6 +364,7 @@ const createCity = async (data, userId = null) => {
 };
 
 const updateCity = async (id, data, userId = null) => {
+  baseService.clearCountCache('City');
   const city = await City.findByPk(id);
   const districtId = data.city_id || city.city_id;
 
@@ -374,6 +381,7 @@ const updateCity = async (id, data, userId = null) => {
 };
 
 const deleteCity = async (id, userId = null) => {
+  baseService.clearCountCache('City');
   return baseService.remove(City, 'City', id, userId);
 };
 

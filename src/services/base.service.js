@@ -93,6 +93,18 @@ const buildWhereClause = (query, searchFields = [], companyId = undefined) => {
  * Get all records with pagination
  * @param {Object} options.companyId - Company ID for tenant scoping
  */
+/*
+ * Short-lived cache of list TOTALS for very big tables (cities / districts): counting
+ * ~227k rows on every page request was the slow part of those lists. Keyed by model +
+ * the exact filter (util.inspect keeps Sequelize's Symbol operators). Writes to the
+ * model clear its entries (clearCountCache), and entries expire after `cacheCount` ms.
+ */
+const countCache = new Map();
+const countKey = (model, where, include) => `${model.name}|${require('util').inspect({ where, inc: (include || []).map((i) => i.as || i.model?.name) }, { depth: 8, breakLength: Infinity })}`;
+const clearCountCache = (modelName) => {
+  for (const k of countCache.keys()) if (k.startsWith(`${modelName}|`)) countCache.delete(k);
+};
+
 const getAll = async (model, modelName, query = {}, options = {}) => {
   try {
     const { page, limit, offset } = parsePagination(query);
@@ -109,8 +121,18 @@ const getAll = async (model, modelName, query = {}, options = {}) => {
       // Big tables (cities / districts): count WITHOUT the display joins — only the
       // required (filtering) includes matter for the total — and run both at once.
       const filtering = (options.include || []).filter((i) => i.required);
+      const key = options.cacheCount ? countKey(model, whereClause, filtering) : null;
+      const hit = key && countCache.get(key);
+      const countNow = () => model.count({ where: whereClause, include: filtering, distinct: true, col: 'id' })
+        .then((n) => {
+          if (key) {
+            if (countCache.size > 500) countCache.clear();
+            countCache.set(key, { n, at: Date.now() });
+          }
+          return n;
+        });
       [count, rows] = await Promise.all([
-        model.count({ where: whereClause, include: filtering, distinct: true, col: 'id' }),
+        hit && Date.now() - hit.at < options.cacheCount ? hit.n : countNow(),
         model.findAll({ where: whereClause, limit, offset, order, include: options.include || [], attributes: options.attributes }),
       ]);
     } else {
@@ -462,6 +484,7 @@ const count = async (model, where = {}, companyId = undefined) => {
 };
 
 module.exports = {
+  clearCountCache,
   buildWhereClause,
   getAll,
   getById,
