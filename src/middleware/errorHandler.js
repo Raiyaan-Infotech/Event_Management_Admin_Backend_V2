@@ -37,6 +37,16 @@ const errorHandler = (err, req, res, next) => {
 
   // Sequelize / raw DB error (data truncated, out-of-range value, bad column,
   // etc.). The real error is logged above; never surface raw SQL to the client.
+  // A database error while READING is the server's fault (timeout, overload), not bad
+  // input: say so instead of "could not be saved" (2026-11-30 load test).
+  const isDbError = err.name === 'SequelizeDatabaseError' || err.name === 'SequelizeBulkRecordError'
+    || err.original?.code === 'WARN_DATA_TRUNCATED' || err.parent?.code === 'WARN_DATA_TRUNCATED';
+  if (isDbError && (req.method === 'GET' || req.method === 'HEAD')) {
+    return res.status(500).json({
+      success: false,
+      message: 'Something went wrong while loading this. Please try again.',
+    });
+  }
   if (
     err.name === 'SequelizeDatabaseError' ||
     err.name === 'SequelizeBulkRecordError' ||

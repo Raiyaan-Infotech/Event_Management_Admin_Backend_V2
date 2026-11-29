@@ -193,6 +193,7 @@ const getDistricts = async (stateId, query = {}) => {
   }
 
   return baseService.getAll(District, 'District', query, {
+    separateCount: true,
     searchFields: ['name', 'slug'],
     sortableFields: ['created_at', 'name', 'sort_order'],
     where,
@@ -304,6 +305,7 @@ const getCities = async (districtId, query = {}) => {
     }
   }
   return baseService.getAll(City, 'City', query, {
+    separateCount: true,
     searchFields: ['name', 'pincode'],
     sortableFields: ['created_at', 'name', 'pincode'],
     where,

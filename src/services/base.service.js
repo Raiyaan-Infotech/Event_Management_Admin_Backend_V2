@@ -104,15 +104,26 @@ const getAll = async (model, modelName, query = {}, options = {}) => {
       Object.assign(whereClause, options.where);
     }
 
-    const { count, rows } = await model.findAndCountAll({
-      where: whereClause,
-      limit,
-      offset,
-      order,
-      include: options.include || [],
-      attributes: options.attributes,
-      distinct: true,
-    });
+    let count; let rows;
+    if (options.separateCount) {
+      // Big tables (cities / districts): count WITHOUT the display joins — only the
+      // required (filtering) includes matter for the total — and run both at once.
+      const filtering = (options.include || []).filter((i) => i.required);
+      [count, rows] = await Promise.all([
+        model.count({ where: whereClause, include: filtering, distinct: true, col: 'id' }),
+        model.findAll({ where: whereClause, limit, offset, order, include: options.include || [], attributes: options.attributes }),
+      ]);
+    } else {
+      ({ count, rows } = await model.findAndCountAll({
+        where: whereClause,
+        limit,
+        offset,
+        order,
+        include: options.include || [],
+        attributes: options.attributes,
+        distinct: true,
+      }));
+    }
 
     logger.logDB('findAll', modelName, null, { count, page, limit });
 
