@@ -110,6 +110,7 @@ const createBooking = async (clientId, body = {}) => {
         booking_id: `BK-${b.id}`,
         amount: paid ? money(b.amount, b.currency_code) : 'Free',
         txn_id: booking.payment?.reference,
+        card_last4: booking.payment?.method_last4 || booking.payment?.method_label,
     };
     notifyEmail('booking_confirmed', { to: client.email, clientId: client.id, values });
     if (paid) notifyEmail('payment_success', { to: client.email, clientId: client.id, values });

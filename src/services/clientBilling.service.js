@@ -1047,6 +1047,7 @@ const savePayment = async ({ clientId, client, subscription, plan, body, date, t
         status: 'successful',
         method,
         method_label: row.method_label,
+        method_last4: last4,
         amount,
         currency_code: row.currency_code,
         occurred_at: row.occurred_at,
@@ -1071,6 +1072,7 @@ const checkout = async (clientId, body = {}) => {
             event_date: date,
             amount: money(transaction.amount?.total, transaction.currency_code),
             txn_id: transaction.reference,
+            card_last4: transaction.method_last4 || transaction.method_label,
         },
     });
     return { transaction, plan: { id: plan.id, name: plan.name, billing_cycle: plan.billing_cycle } };

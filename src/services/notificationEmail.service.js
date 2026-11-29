@@ -39,6 +39,8 @@ const defaultValues = () => {
         upgrade_link: `${portal}/dashboard/billing`,
         invoice_link: `${portal}/dashboard/billing`,
         chat_link: `${portal}/dashboard`,
+        credits_link: `${portal}/dashboard/billing`,
+        payment_link: `${portal}/dashboard/billing`,
         current_year: String(new Date().getFullYear()),
     };
 };
@@ -137,7 +139,8 @@ const sendTriggerEmail = async (triggerKey, {
 
     const templates = require('./notificationTemplate.service');
     const emailSender = require('./emailSender.service');
-    const all = { ...defaultValues(), ...clean(values) };
+    // {{support_email}} = the template's Reply-To when set (not the no-reply sender).
+    const all = { ...defaultValues(), ...(t.email_reply_to ? { support_email: t.email_reply_to } : {}), ...clean(values) };
     const result = { status: 'sent', sent: [], failed: [] };
 
     if (!hasChannel(t, 'email')) result.email = 'not ticked';
@@ -244,4 +247,4 @@ const requestValues = (req) => {
 /** Same as notifyEmail; the name says it covers every channel. */
 const notifyTrigger = notifyEmail;
 
-module.exports = { notifyEmail, notifyTrigger, notifyClient, requestValues, sendTriggerEmail, portalUrl, money };
+module.exports = { defaultValues, notifyEmail, notifyTrigger, notifyClient, requestValues, sendTriggerEmail, portalUrl, money };

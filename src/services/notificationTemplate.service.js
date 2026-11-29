@@ -473,7 +473,18 @@ const testSend = async (id, body = {}, companyId = undefined) => {
     const wanted = Array.isArray(body.channels) ? body.channels.filter((c) => (t.channels || []).includes(c)) : [];
     if (!wanted.length) throw ApiError.badRequest('Pick at least one channel this template uses.');
 
-    const values = { ...(t.sample_values || {}), ...(normalizeSampleValues(body.sample_values) || {}) };
+    // Test = realistic example values (same set as the admin preview) + real portal links,
+    // then the template's own samples, then what the admin typed. No [variable] leftovers.
+    const mail = require('./notificationEmail.service');
+    const values = {
+        ...mail.defaultValues(),
+        event_link: `${mail.portalUrl()}/dashboard/events`,
+        qr_link: `${mail.portalUrl()}/dashboard/events`,
+        ...require('../config/notificationSampleValues.json'),
+        ...(t.email_reply_to ? { support_email: t.email_reply_to } : {}),
+        ...(t.sample_values || {}),
+        ...(normalizeSampleValues(body.sample_values) || {}),
+    };
     const results = {};
 
     if (wanted.includes('email')) {
