@@ -156,6 +156,7 @@ const wrapWithBaseTemplate = (content, options = {}) => {
       ${showFooter ? `
       <tr>
         <td class="footer">
+          <p>This is an automated email from ${appName}. Please do not reply to this message &mdash; replies are not monitored.</p>
           <p>&copy; ${year} ${appName}. All rights reserved.</p>
           <p><a href="${appUrl}">${appUrl}</a></p>
         </td>
