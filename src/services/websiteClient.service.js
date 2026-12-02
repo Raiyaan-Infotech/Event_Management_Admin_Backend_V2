@@ -755,12 +755,9 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         msg91Sms.sendOtp({ dialCode: client.dial_code, mobile: mobileDigits, code, purpose: 'login' }),
     ]);
     delivery.delivered = delivery.delivered || smsDelivery.delivered;
-    // Email copy of the code (login_otp template, when the account has an email).
-    if (client.email) {
-        require('./notificationEmail.service').notifyClient('login_otp', client, {
-            values: { otp: code, otp_minutes: String(Math.round(OTP_TTL_SECONDS / 60)) },
-        });
-    }
+    // No email / in-app / push copy of the code: this sign-in is by MOBILE, so the
+    // code goes only to that number (WhatsApp / SMS above). The login_otp
+    // template's email channel must not fire here.
 
     if (!delivery.delivered) {
         // Only when nothing was sent, and never in production: without this the
