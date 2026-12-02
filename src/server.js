@@ -21,13 +21,23 @@ async function startServer() {
       in more than one place sends the same notification twice, and one that is
       never started makes "Schedule for Later" a button that silently does nothing.
     */
-    require('./services/campaignScheduler.service').start();
-    // The mobile app's scheduled notifications (event_notifications).
-    require('./services/eventNotificationScheduler.service').start();
-    // QR joiners waiting for guest-limit room: let them in once there is room.
-    require('./services/participantWaitlist.service').start();
-    // Message Templates that fire on a date (reminders, digests, plan expiry).
-    require('./services/organizerNotificationScheduler.service').start();
+    /*
+      PM2 cluster mode runs several copies of this file (NODE_APP_INSTANCE = 0, 1, ...).
+      Only copy 0 runs the schedulers, or every reminder / campaign goes out once per
+      copy. Fork mode and `node src/server.js` have no instance number = run them.
+    */
+    const instance = process.env.NODE_APP_INSTANCE;
+    if (instance === undefined || instance === '0') {
+      require('./services/campaignScheduler.service').start();
+      // The mobile app's scheduled notifications (event_notifications).
+      require('./services/eventNotificationScheduler.service').start();
+      // QR joiners waiting for guest-limit room: let them in once there is room.
+      require('./services/participantWaitlist.service').start();
+      // Message Templates that fire on a date (reminders, digests, plan expiry).
+      require('./services/organizerNotificationScheduler.service').start();
+    } else {
+      console.log(`Instance ${instance}: schedulers run on instance 0 only`);
+    }
 
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
