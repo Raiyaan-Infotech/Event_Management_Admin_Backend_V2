@@ -7,7 +7,7 @@
  *   SES_CONFIG_SET          optional configuration set (bounce / open tracking)
  *   SES_ALLOWED_DOMAINS     verified sending domain(s), comma separated
  *   SES_FROM_EMAIL          optional sender; default no-reply@<first allowed domain>,
- *                           else no-reply@raiyaaninfotech.com
+ *                           else no-reply@eventinvit.in
  *   SES_FROM_NAME           optional, default "EventInvit"
  *   SES_REPLY_TO            optional
  *   SES_RATE_PER_SEC        max emails per second (SES account send rate), default 1
@@ -23,8 +23,8 @@ const region = () => env('SES_REGION') || env('AWS_REGION');
 const accessKey = () => env('SES_ACCESS_KEY_ID') || env('AWS_ACCESS_KEY_ID');
 const secretKey = () => env('SES_SECRET_ACCESS_KEY') || env('AWS_SECRET_ACCESS_KEY');
 const allowedDomains = () => env('SES_ALLOWED_DOMAINS').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
-// Sender (Jamal, 2026-11-28): the company domain raiyaaninfotech.com.
-const DEFAULT_FROM = 'no-reply@raiyaaninfotech.com';
+// Sender (Jamal, 2026-12-02): the product domain eventinvit.in (was raiyaaninfotech.com).
+const DEFAULT_FROM = 'no-reply@eventinvit.in';
 const fromEmail = () => env('SES_FROM_EMAIL') || (allowedDomains()[0] ? `no-reply@${allowedDomains()[0]}` : DEFAULT_FROM);
 
 const isConfigured = () => Boolean(region() && accessKey() && secretKey() && fromEmail());
