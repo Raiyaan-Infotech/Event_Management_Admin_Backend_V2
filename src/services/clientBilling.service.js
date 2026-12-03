@@ -870,6 +870,12 @@ const notifyPlanCancelled = async (clientId, subscription, status) => {
         values: {
             old_plan: plan?.name || 'your plan',
             account_status: status,
+            // Lower-case word for sentences + a closing line that fits each case
+            // (QA 2026-12-03: "has been Cancelled", and "you keep access until" on a resume).
+            status_word: String(status || '').toLowerCase(),
+            access_note: /resum/i.test(String(status))
+                ? `Your plan continues as normal and renews on ${String(subscription.current_period_end || '').slice(0, 10)}.`
+                : `Your events and guests are not affected; you keep access until ${String(subscription.current_period_end || '').slice(0, 10)}.`,
             end_date: subscription.current_period_end,
         },
     });

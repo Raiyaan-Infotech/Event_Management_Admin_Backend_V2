@@ -1264,14 +1264,16 @@
     "max_guests",
     "waiting_count",
     "upgrade_link",
-    "account_status"
+    "account_status",
+    "status_word",
+    "access_note"
    ],
    "suggested": {
     "email": {
-     "subject": "Your {{old_plan}} plan has been {{account_status}}",
+     "subject": "Your {{old_plan}} plan has been {{status_word}}",
      "preheader": "A change was made to your plan.",
      "heading": "Plan {{account_status}}",
-     "body": "<p>Hi {{client_name}}, your {{old_plan}} plan has been {{account_status}}. Your events and guests are not affected; you keep access until {{end_date}}.</p>",
+     "body": "<p>Hi {{client_name}}, your {{old_plan}} plan has been {{status_word}}. {{access_note}}</p>",
      "button_label": "Manage plan",
      "button_url": "{{upgrade_link}}",
      "footer": "You are receiving this because you have an organizer account on EventInvit."
