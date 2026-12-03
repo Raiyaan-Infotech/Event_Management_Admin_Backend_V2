@@ -153,7 +153,7 @@ const morning = async () => {
 /* ── 20:00 ─────────────────────────────────────────────────────────────── */
 
 const evening = async () => {
-    const { EventParticipant, EventParticipantResponseLog } = require('../models');
+    const { EventParticipant, Guest } = require('../models');
     const { sequelize } = require('../models');
     const today = istDate(0);
     const out = {};
@@ -165,24 +165,29 @@ const evening = async () => {
         [Op.and]: [literal(`COALESCE(end_date, start_date) = ${sequelize.escape(today)}`)],
     }));
 
-    // RSVP answers that came in today, per event.
-    const answered = await EventParticipantResponseLog.findAll({
-        where: { created_at: { [Op.gte]: from, [Op.lt]: to } },
-        attributes: ['event_id', [fn('COUNT', col('id')), 'n']],
-        group: ['event_id'],
-        raw: true,
+    // RSVP answers set today, per event (QA 2026-12-03: the digest said "RSVPs received: 0").
+    // The response LOG is written only by the guest's own answer; the organizer's RSVP screen
+    // (rsvp-board) sets responded_at on the participant, or rsvp_responded_at on a guest with
+    // no participant row - exactly one of the two, so counting both never counts a person twice.
+    const today_ = { [Op.gte]: from, [Op.lt]: to };
+    const countBy = (Model, where) => Model.findAll({
+        where, attributes: ['event_id', [fn('COUNT', col('id')), 'n']], group: ['event_id'], raw: true,
     }).catch(() => []);
-    const answeredMap = new Map(answered.map((r) => [Number(r.event_id), Number(r.n) || 0]));
+    const [answeredP, answeredG] = await Promise.all([
+        countBy(EventParticipant, { responded_at: today_, response_type: { [Op.in]: ['yes', 'no', 'maybe'] } }),
+        countBy(Guest, { rsvp_responded_at: today_, event_id: { [Op.ne]: null } }),
+    ]);
+    const answeredMap = new Map();
+    for (const r of [...answeredP, ...answeredG]) {
+        const id = Number(r.event_id);
+        if (id) answeredMap.set(id, (answeredMap.get(id) || 0) + (Number(r.n) || 0));
+    }
     const rsvpEvents = answeredMap.size ? await liveEvents({ id: { [Op.in]: [...answeredMap.keys()] } }) : [];
     out.rsvp_daily_summary = await sendForEvents('rsvp_daily_summary', rsvpEvents);
 
-    // Guests added today, per event.
-    const added = await EventParticipant.findAll({
-        where: { created_at: { [Op.gte]: from, [Op.lt]: to } },
-        attributes: ['event_id', [fn('COUNT', col('id')), 'n']],
-        group: ['event_id'],
-        raw: true,
-    });
+    // Guests added today, per event: the event's GUEST LIST (guests table), not participants
+    // (QA 2026-12-03: 10 guests added showed "New guests: 1" - the one participant).
+    const added = await countBy(Guest, { created_at: today_, event_id: { [Op.ne]: null } });
     const addedMap = new Map(added.map((r) => [Number(r.event_id), Number(r.n) || 0]));
     const addedEvents = addedMap.size ? await liveEvents({ id: { [Op.in]: [...addedMap.keys()] } }) : [];
     out.guest_added_digest = await sendForEvents('guest_added_digest', addedEvents, (e) => ({
