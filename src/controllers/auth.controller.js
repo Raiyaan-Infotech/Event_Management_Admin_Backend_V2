@@ -130,7 +130,9 @@ const me = asyncHandler(async (req, res) => {
   // Sent on every admin page load. The role's permissions came with every column + the full
   // join row (~34 KB); the portal checks them by slug only (hooks/use-permission). Keep the
   // fields anything reads, drop the rest (performance, 2026-12-04).
-  const plain = user && typeof user.toJSON === 'function' ? user.toJSON() : user;
+  // Deep plain copy: User.toJSON leaves the nested role as a model instance, and assigning to
+  // its `permissions` did not change what was serialized.
+  const plain = user ? JSON.parse(JSON.stringify(user)) : user;
   if (plain?.role?.permissions) {
     plain.role.permissions = plain.role.permissions.map((p) => ({
       id: p.id,
