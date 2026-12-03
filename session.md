@@ -2139,3 +2139,9 @@ the timeline frame strip needs CORS on the media bucket.
 - 3 Dec 20:00 digest for event #46 said "New guests: 1, RSVPs received: 0" (10 guests added, 1 RSVP changed). Causes: it counted PARTICIPANTS added (the 1 added from QA Guest 10), and RSVPs only from the response LOG (written by the guest's own answer, not by the organizer's RSVP screen).
 - Fix (organizerNotificationScheduler evening): New guests = guests table rows created today per event; RSVPs = participants with responded_at today (answer yes/no/maybe) + guests with rsvp_responded_at today (rsvp-board writes exactly one). The same RSVP map decides #89 rsvp_daily_summary, so organizer RSVP changes now count there too.
 - Local test (mail stubbed, real evening job): 3 guests + 1 RSVP -> guest_count 3, responses_today 1, rsvp summary sent. Next real check: 4 Dec 20:00 only if guests/RSVPs change that day.
+
+### 2026-12-04 - DB performance: indexes + index-friendly date checks (backend)
+- Measured live: client/admin GETs 85-160 ms median, ~85 ms of that is network (server work ~10-120 ms). Fast today; data tiny.
+- Indexes (src/database/ensureIndexes.js, run on server start PM2 instance 0, adds only when missing; SQL record migrations/sql/20261204-performance-indexes.sql): guests(created_at), guests(rsvp_responded_at), activity_logs(created_at), events(end_date).
+- organizerNotificationScheduler: COALESCE(end_date,start_date)=d -> endsOn(d) = end_date=d OR (end_date IS NULL AND start_date=d); DATE(CONVERT_TZ(current_period_end))=day -> UTC range of the IST day (uses idx_client_subs_period). Local: EXPLAIN events 21 rows -> 2 (idx_events_end_date), subscriptions full index -> range; old vs new results identical over 40 days; morning/evening jobs run clean (mail stubbed).
+- Slow query log: steps given to Jamal (MySQL server, SET PERSIST, no restart).

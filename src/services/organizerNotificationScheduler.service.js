@@ -94,6 +94,13 @@ const sendForEvents = async (key, events, extra = {}) => {
     return events.length;
 };
 
+/**
+ * "The event ends on day d" as a plain column test (end_date = d, or no end date and
+ * start_date = d), so MySQL can use the date indexes. COALESCE(end_date, start_date) = d
+ * meant the same but forced a scan of every event (performance, 2026-12-04).
+ */
+const endsOn = (d) => ({ [Op.or]: [{ end_date: d }, { end_date: null, start_date: d }] });
+
 /* ── 09:00 ─────────────────────────────────────────────────────────────── */
 
 const morning = async () => {
@@ -104,9 +111,7 @@ const morning = async () => {
     out.event_approaching = await sendForEvents('event_approaching', await liveEvents({ start_date: istDate(7) }), { days_remaining: '7' });
     out.event_reminder_organizer = await sendForEvents('event_reminder_organizer', await liveEvents({ start_date: istDate(1) }));
     out.event_started = await sendForEvents('event_started', await liveEvents({ start_date: today }));
-    out.event_summary = await sendForEvents('event_summary', await liveEvents({
-        [Op.and]: [literal(`COALESCE(end_date, start_date) = ${require('../models').sequelize.escape(istDate(-1))}`)],
-    }));
+    out.event_summary = await sendForEvents('event_summary', await liveEvents(endsOn(istDate(-1))));
 
     // Booked a date, but no event is on it yet.
     const unused = await EventBooking.findAll({
@@ -121,11 +126,14 @@ const morning = async () => {
     }
     out.booking_unused_reminder = unused.length;
 
-    // Plan term ending in 7 days / ended yesterday (DATETIME column -> compare the IST day).
+    // Plan term ending in 7 days / ended yesterday: the IST day as a time RANGE, so the
+    // current_period_end index is used (DATE(CONVERT_TZ(...)) = day scanned every row).
     const subsOn = (day) => ClientSubscription.findAll({
         where: {
-            current_period_end: { [Op.ne]: null },
-            [Op.and]: [literal(`DATE(CONVERT_TZ(current_period_end, '+00:00', '+05:30')) = ${require('../models').sequelize.escape(day)}`)],
+            current_period_end: {
+                [Op.gte]: new Date(`${day}T00:00:00+05:30`),
+                [Op.lt]: new Date(new Date(`${day}T00:00:00+05:30`).getTime() + 86400000),
+            },
         },
         attributes: ['id', 'website_client_id', 'subscription_plan_id', 'current_period_end', 'status', 'cancel_at_period_end'],
         raw: true,
@@ -161,9 +169,7 @@ const evening = async () => {
     const from = new Date(`${today}T00:00:00+05:30`);
     const to = new Date(from.getTime() + 86400000);
 
-    out.event_ended = await sendForEvents('event_ended', await liveEvents({
-        [Op.and]: [literal(`COALESCE(end_date, start_date) = ${sequelize.escape(today)}`)],
-    }));
+    out.event_ended = await sendForEvents('event_ended', await liveEvents(endsOn(today)));
 
     // RSVP answers set today, per event (QA 2026-12-03: the digest said "RSVPs received: 0").
     // The response LOG is written only by the guest's own answer; the organizer's RSVP screen

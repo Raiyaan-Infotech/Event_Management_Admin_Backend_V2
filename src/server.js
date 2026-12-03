@@ -41,6 +41,9 @@ async function startServer() {
       // from Admin -> Clients (2026-12-03).
       require('./services/websiteClient.service').backfillMissingCompany().catch((e) =>
         console.error('Client company backfill failed:', e.message));
+      // Performance indexes (2026-12-04), added only when missing.
+      require('./database/ensureIndexes').ensureIndexes().catch((e) =>
+        console.error('Index check failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }
