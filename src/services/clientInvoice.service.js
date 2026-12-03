@@ -191,12 +191,15 @@ const raiseInvoiceForTerm = async (subscription, {
     const start = asDate(periodStart ?? subscription.current_period_start);
     const end = asDate(periodEnd ?? subscription.current_period_end);
 
-    const existing = await ClientInvoice.findOne({
-        where: {
-            client_subscription_id: subscription.id,
-            period_start: start,
-        },
-    });
+    // Same term = same subscription + start day + PLAN. Without the plan, a plan change on the
+    // day the old term began (sign up Free, upgrade the same day) returned the old plan's
+    // INR 0 invoice instead of raising the new one (QA 2026-12-03).
+    const termKey = {
+        client_subscription_id: subscription.id,
+        period_start: start,
+        subscription_plan_id: subscription.subscription_plan_id ?? null,
+    };
+    const existing = await ClientInvoice.findOne({ where: termKey });
     if (existing) return existing;
 
     /**
@@ -235,7 +238,7 @@ const raiseInvoiceForTerm = async (subscription, {
         );
         // A locking read sees rows committed after this transaction began: the other request's invoice.
         const raced = await ClientInvoice.findOne({
-            where: { client_subscription_id: subscription.id, period_start: start },
+            where: termKey,
             transaction: t,
             lock: t.LOCK.UPDATE,
         });

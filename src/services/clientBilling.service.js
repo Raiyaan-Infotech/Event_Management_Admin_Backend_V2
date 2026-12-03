@@ -1072,7 +1072,7 @@ const checkout = async (clientId, body = {}) => {
             event_date: date,
             amount: money(transaction.amount?.total, transaction.currency_code),
             txn_id: transaction.reference,
-            card_last4: transaction.method_last4 || transaction.method_label,
+            card_last4: transaction.method_label || transaction.method_last4, // "UPI · x" / "Visa ending in 4242"
         },
     });
     return { transaction, plan: { id: plan.id, name: plan.name, billing_cycle: plan.billing_cycle } };

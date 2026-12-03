@@ -282,9 +282,10 @@ function methodLabel(j) {
 }
 
 /** payment_method_changed notice (added / removed). */
-function notifyMethodChanged(client, j) {
+function notifyMethodChanged(client, j, change) {
     require('./notificationEmail.service').notifyClient('payment_method_changed', client.id, {
-        values: { card_last4: j.last4 || j.account_last4 || methodLabel(j) },
+        // Readable label ("UPI · name@bank", "Visa ending in 4242") + added / removed (QA 2026-12-03).
+        values: { card_last4: methodLabel(j), method_label: methodLabel(j), change: change || 'updated' },
     });
 }
 
@@ -476,7 +477,7 @@ const addPaymentMethod = async (client, body = {}) => {
 
         return shape(row);
     });
-    notifyMethodChanged(client, saved);
+    notifyMethodChanged(client, saved, 'added');
     return saved;
 };
 
@@ -538,7 +539,7 @@ const removePaymentMethod = async (client, id) => {
             }
         }
     });
-    notifyMethodChanged(client, removed);
+    notifyMethodChanged(client, removed, 'removed');
 
     return listPaymentMethods(client);
 };

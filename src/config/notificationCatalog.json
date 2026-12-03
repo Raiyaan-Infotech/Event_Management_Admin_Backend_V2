@@ -732,7 +732,7 @@
      "subject": "Payment Successful – Receipt",
      "preheader": "Thank you. Your date is booked and your invoice is attached.",
      "heading": "Payment Successful – Receipt",
-     "body": "<p>Dear {{client_name}}, we have received your payment of {{amount}} for {{plan_name}}. Transaction ID: {{txn_id}}.</p>\n<p><strong>Amount:</strong> {{amount}}</p>\n<p><strong>Plan:</strong> {{plan_name}}</p>\n<p><strong>Event date:</strong> {{event_date}}</p>\n<p><strong>Booking ID:</strong> {{booking_id}}</p>\n<p><strong>Transaction:</strong> {{txn_id}}</p>\n<p><strong>Card:</strong> •••• {{card_last4}}</p>",
+     "body": "<p>Dear {{client_name}}, we have received your payment of {{amount}} for {{plan_name}}. Transaction ID: {{txn_id}}.</p>\n<p><strong>Amount:</strong> {{amount}}</p>\n<p><strong>Plan:</strong> {{plan_name}}</p>\n<p><strong>Event date:</strong> {{event_date}}</p>\n<p><strong>Booking ID:</strong> {{booking_id}}</p>\n<p><strong>Transaction:</strong> {{txn_id}}</p>\n<p><strong>Paid with:</strong> {{card_last4}}</p>",
      "button_label": "Download invoice",
      "button_url": "{{invoice_link}}",
      "footer": "Keep this email for your records. You are receiving this because you have an organizer account on EventInvit."
@@ -876,17 +876,17 @@
    ],
    "suggested": {
     "email": {
-     "subject": "Event Booking Rescheduled",
-     "preheader": "Our team had to change your booked date. Please read.",
-     "heading": "Event Booking Rescheduled",
-     "body": "<p>Dear {{client_name}}, your booking {{booking_id}} has been changed. Your event date is now {{event_date}}.</p>\n<p><strong>Booking ID:</strong> {{booking_id}}</p>\n<p><strong>Date:</strong> {{event_date}}</p>\n<p><strong>Note from our team:</strong> {{admin_note}}</p>",
+     "subject": "Your booked date is no longer available",
+     "preheader": "Our team had to close a date you booked. Please choose another date.",
+     "heading": "Your booked date is no longer available",
+     "body": "<p>Dear {{client_name}}, we are sorry - the date you booked ({{event_date}}, booking {{booking_id}}) is no longer available because our team had to close it. Please choose another date for your event.</p>\n<p><strong>Booking ID:</strong> {{booking_id}}</p>\n<p><strong>Booked date:</strong> {{event_date}}</p>\n<p><strong>Note from our team:</strong> {{admin_note}}</p>",
      "button_label": "Choose another date",
      "button_url": "{{create_event_link}}",
      "footer": "Any amount paid for this booking is kept on your account. Questions? Write to {{support_email}}."
     },
     "in_app": {
-     "title": "Event Date Updated",
-     "content": "Your booking {{booking_id}} has been rescheduled."
+     "title": "Booked Date No Longer Available",
+     "content": "Your booked date {{event_date}} ({{booking_id}}) is no longer available. Please choose another date."
     }
    }
   },
@@ -948,14 +948,15 @@
     "create_event_link",
     "admin_note",
     "login_link",
-    "support_email"
+    "support_email",
+    "change"
    ],
    "suggested": {
     "email": {
      "subject": "A payment method was updated on your account",
      "preheader": "A card or UPI method was added or removed.",
      "heading": "Payment method updated",
-     "body": "<p>Hi {{client_name}}, the payment method ending in {{card_last4}} was added to or removed from your EventInvit account.</p>",
+     "body": "<p>Hi {{client_name}}, the payment method <strong>{{card_last4}}</strong> was {{change}} on your EventInvit account.</p>",
      "button_label": "Review billing",
      "button_url": "{{login_link}}",
      "footer": "Didn't make this change? Contact {{support_email}} straight away. This is a security notice for your EventInvit account. It is sent even if you turned off other emails."
