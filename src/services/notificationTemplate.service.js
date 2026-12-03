@@ -446,7 +446,10 @@ const buildEmailHtml = (t, values, { blank = false } = {}) => {
         ? `<p style="font-size:12px;color:#6b7280;margin-top:28px">${escapeHtml(fill(t.email_footer, values))}</p>`
         : '';
     const content = `${pre}${heading}${fill(t.email_body, values, { html: true })}${button}${footer}`;
-    return wrapWithBaseTemplate(content, { appName: 'EventInvit', appUrl: process.env.CLIENT_URL || '', primaryColor: '#e6007e' });
+    return wrapWithBaseTemplate(content, {
+        appName: 'EventInvit', appUrl: process.env.CLIENT_URL || '', primaryColor: '#e6007e',
+        replyTo: /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(t.email_reply_to || '') ? t.email_reply_to : '',
+    });
 };
 
 const fill = fillValues;
