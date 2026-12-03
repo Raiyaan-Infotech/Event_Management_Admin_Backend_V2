@@ -534,7 +534,32 @@ const refreshSession = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, payload, 'Session refreshed');
 });
 
+// ── Forgot password: code to the registered email -> new password ───────────
+const vendorOf = (req) => req.body.vendor_id || req.query.vendor_id || req.companyId || undefined;
+
+const requestPasswordReset = asyncHandler(async (req, res) => {
+    const result = await websiteClientService.requestPasswordReset(req.body, vendorOf(req));
+    logger.logRequest(req, 'Password reset code requested');
+    return ApiResponse.success(res, result, `We have sent a 6-digit code to ${result.email}.`);
+});
+
+const verifyPasswordResetCode = asyncHandler(async (req, res) => {
+    const result = await websiteClientService.verifyPasswordResetCode(req.body, vendorOf(req));
+    return ApiResponse.success(res, result, 'Code verified. Please choose a new password.');
+});
+
+const resetPassword = asyncHandler(async (req, res) => {
+    const client = await websiteClientService.resetPassword(req.body, vendorOf(req));
+    const mail = require('../services/notificationEmail.service');
+    mail.notifyClient('password_changed', client.id, { values: mail.requestValues(req) });
+    logger.logRequest(req, `Password reset by email code: client ${client.id}`);
+    return ApiResponse.success(res, null, 'Your password has been changed. Please log in with the new password.');
+});
+
 module.exports = {
+    requestPasswordReset,
+    verifyPasswordResetCode,
+    resetPassword,
     register,
     login,
     verifyLogin2fa,

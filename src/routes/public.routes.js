@@ -34,6 +34,11 @@ router.post('/website-clients/login', authLimiter, websiteClientController.login
 // gets the tight limiter — same reasoning as the OTP verify route below.
 router.post('/website-clients/login/2fa/verify', codeLimiter, websiteClientController.verifyLogin2fa);
 router.post('/website-clients/logout', websiteClientController.logout);
+// Forgot password: 6-digit code to the registered email, then a new password.
+// verify / reset take the code, so they get the tight limiter.
+router.post('/website-clients/password/forgot', authLimiter, websiteClientController.requestPasswordReset);
+router.post('/website-clients/password/verify', codeLimiter, websiteClientController.verifyPasswordResetCode);
+router.post('/website-clients/password/reset', codeLimiter, websiteClientController.resetPassword);
 
 // ── Mobile app sign-in: OTP to the number already on the account ────────────
 // Distinct from /website-clients/mobile/* below, which ATTACHES a number to an

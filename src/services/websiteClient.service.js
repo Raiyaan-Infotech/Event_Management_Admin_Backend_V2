@@ -907,7 +907,134 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     return WebsiteClient.findByPk(client.id);
 };
 
+// ── Public: forgot password (6-digit code to the registered email) ──────────
+// Jamal, 2026-12-03. Three steps on the public site: email -> code -> new password.
+// The code uses the same otp_* columns as the mobile login code (one live code per
+// account). OTP_ACCEPT_ANY is deliberately NOT honoured here: a reset code that
+// accepts anything would let anyone take over any account.
+const RESET_RESEND_SECONDS = 60;
+
+const findResetClient = async (data, vendorId) => {
+    const email = normalizeEmail(data.email);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw ApiError.badRequest('Please enter a valid email address.');
+    }
+    const client = await WebsiteClient.findOne({
+        where: { email, vendor_id: Number(vendorId) || DEFAULT_VENDOR_ID },
+        attributes: ['id', 'name', 'email', 'is_active', 'otp_hash', 'otp_expires_at', 'otp_attempts'],
+    });
+    if (!client) throw ApiError.notFound('No account is registered with this email address.');
+    if (Number(client.is_active) !== 1) {
+        throw ApiError.forbidden('This account is not active. Please contact support.');
+    }
+    return client;
+};
+
+const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
+    const client = await findResetClient(data, vendorId);
+
+    // One code a minute, so the button cannot be used to flood someone's inbox.
+    if (client.otp_expires_at) {
+        const issuedAt = new Date(client.otp_expires_at).getTime() - OTP_TTL_SECONDS * 1000;
+        const wait = Math.ceil((issuedAt + RESET_RESEND_SECONDS * 1000 - Date.now()) / 1000);
+        if (wait > 0) throw ApiError.badRequest(`Please wait ${wait} seconds before asking for a new code.`);
+    }
+
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    await client.update(
+        {
+            otp_hash: await bcrypt.hash(code, 10),
+            otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
+            otp_attempts: 0,
+        },
+        { hooks: false }
+    );
+
+    const minutes = String(Math.round(OTP_TTL_SECONDS / 60));
+    const mail = require('./notificationEmail.service');
+    let sent = false;
+    try {
+        const r = await mail.sendTriggerEmail('password_reset_code', {
+            to: client.email,
+            values: { client_name: client.name, email: client.email, reset_code: code, otp: code, otp_minutes: minutes },
+        });
+        sent = (r.sent || []).length > 0;
+    } catch (err) {
+        logger.warn?.(`[password-reset] template send failed for client ${client.id}: ${err.message}`);
+    }
+    if (!sent) {
+        // Template missing / switched off: the person still needs the code.
+        try {
+            await require('./emailSender.service').sendDirect({
+                to: client.email,
+                subject: 'Reset Your Password',
+                body: require('../utils/baseEmailTemplate').wrapWithBaseTemplate(
+                    `<p>Dear ${String(client.name || '').replace(/</g, '&lt;')},</p>` +
+                    `<p>Use this code to reset your EventInvit password:</p>` +
+                    `<p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p>` +
+                    `<p>It expires in ${minutes} minutes. If you did not ask for this, ignore this email.</p>`,
+                    { appName: 'EventInvit', appUrl: process.env.CLIENT_URL || '' }
+                ),
+            });
+            sent = true;
+        } catch (err) {
+            logger.warn?.(`[password-reset] direct send failed for client ${client.id}: ${err.message}`);
+        }
+    }
+    if (!sent) {
+        await client.update({ otp_hash: null, otp_expires_at: null, otp_attempts: 0 }, { hooks: false });
+        throw new ApiError('We could not send the code right now. Please try again in a few minutes.', 503);
+    }
+    return { email: client.email, expires_in: OTP_TTL_SECONDS, resend_in: RESET_RESEND_SECONDS };
+};
+
+/** Checks the code; counts a wrong one. Does not use it up (the reset step re-checks). */
+const checkResetCode = async (client, otp) => {
+    const code = digitsOnly(otp);
+    if (code.length !== 6) throw ApiError.badRequest('Please enter the 6-digit code.');
+    if (!client.otp_hash || !client.otp_expires_at) {
+        throw ApiError.badRequest('Please request a code first.');
+    }
+    if (new Date(client.otp_expires_at).getTime() < Date.now()) {
+        throw ApiError.badRequest('That code has expired. Please request a new one.');
+    }
+    if (client.otp_attempts >= OTP_MAX_ATTEMPTS) {
+        throw ApiError.badRequest('Too many incorrect attempts. Please request a new code.');
+    }
+    if (!(await bcrypt.compare(code, client.otp_hash))) {
+        const attempts = client.otp_attempts + 1;
+        await client.update({ otp_attempts: attempts }, { hooks: false });
+        const left = OTP_MAX_ATTEMPTS - attempts;
+        throw ApiError.badRequest(left > 0
+            ? `That code is not correct. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.`
+            : 'Too many incorrect attempts. Please request a new code.');
+    }
+};
+
+const verifyPasswordResetCode = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
+    const client = await findResetClient(data, vendorId);
+    await checkResetCode(client, data.otp);
+    return { verified: true };
+};
+
+const resetPassword = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
+    const client = await findResetClient(data, vendorId);
+    await checkResetCode(client, data.otp);
+    assertPasswordValid(data.password);
+    if (data.confirm_password !== undefined && data.confirm_password !== data.password) {
+        throw ApiError.badRequest('The two passwords do not match.');
+    }
+    // Hooks ON so beforeUpdate hashes the new password; the code is cleared so it cannot be replayed.
+    await client.update({ password: String(data.password), otp_hash: null, otp_expires_at: null, otp_attempts: 0 });
+    // Signed out everywhere: whoever had the old password must not stay signed in.
+    await require('./clientSession.service').revokeAllOthers(client.id, null, 'password_reset');
+    return client;
+};
+
 module.exports = {
+    requestPasswordReset,
+    verifyPasswordResetCode,
+    resetPassword,
     register,
     login,
     requestLoginOtp,
