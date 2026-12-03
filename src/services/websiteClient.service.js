@@ -758,12 +758,8 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         msg91Sms.sendOtp({ dialCode: client.dial_code, mobile: mobileDigits, code, purpose: 'login' }),
     ]);
     delivery.delivered = delivery.delivered || smsDelivery.delivered;
-    // Email copy of the code (login_otp template, when the account has an email).
-    if (client.email) {
-        require('./notificationEmail.service').notifyClient('login_otp', client, {
-            values: { otp: code, otp_minutes: String(Math.round(OTP_TTL_SECONDS / 60)) },
-        });
-    }
+    // No email copy: a mobile login sends the code to the mobile only (WhatsApp / SMS).
+    // Jamal, 2026-12-03 - the login_otp email copy was removed.
 
     if (!delivery.delivered) {
         // Only when nothing was sent, and never in production: without this the
