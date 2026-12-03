@@ -88,6 +88,31 @@ app.use(bodyTransform);
 // Static files
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
+// Browser caching for reads (performance, 2026-12-04).
+//  - Every GET: "private, no-cache" = the browser keeps a copy but asks first; Express's ETag
+//    then answers 304 Not Modified with no body when nothing changed. Never stale.
+//  - Reference data only admins change (locations, fonts, decorations, templates, plans,
+//    badges), when asked by the client portal (client.*): kept 5 minutes with no request.
+//    The admin portal always revalidates, so an admin sees an edit at once.
+// Every ApiResponse carries "timestamp": now, so two identical answers never had the same ETag
+// and a 304 was impossible. Hash the body WITHOUT that field (the field itself stays).
+const etagOf = require('etag');
+app.set('etag', (body) => {
+    const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body);
+    return etagOf(text.replace(/"timestamp":"[^"]*"/, ''), { weak: true });
+});
+const REFERENCE_READS = /^\/(locations|template-fonts|decorations|frame-styles|event-templates|home-screen-templates|plan-badges|client\/splash-screens\/decorations|client\/billing\/plans)(\/|$)/;
+app.use('/api/v1', (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    // Only the client portal (client.*) gets the 5-minute reuse; admin, local dev and anything
+    // else always revalidate, so an edit is never hidden behind a cached copy.
+    const fromClientPortal = /^https?:\/\/client\./i.test(req.get('origin') || req.get('referer') || '');
+    const reference = REFERENCE_READS.test(req.path);
+    res.set('Cache-Control', reference && fromClientPortal ? 'private, max-age=300' : 'private, no-cache');
+    if (reference) res.vary('Origin');
+    next();
+});
+
 // Routes
 app.use('/api/v1/auth', require('./routes/auth.routes'));
 app.use('/api/v1/users',       require('./routes/user.routes'));

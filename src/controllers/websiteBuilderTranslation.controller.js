@@ -170,7 +170,12 @@ const listTranslationKeys = asyncHandler(async (req, res) => {
   // Always rescan content tables first so values already saved in the DB show up
   // without the admin having to re-save each section.
   const data = await service.listKeys(getCompanyId(req), { section, page_slug, search, sync: true });
-  return ApiResponse.success(res, data, 'Translation keys retrieved');
+  // The page loads every key at once (instant in-browser search), so drop the columns it never
+  // shows: company_id / created_at / updated_at were ~12% of the ~300 KB (performance, 2026-12-04).
+  const slim = Array.isArray(data)
+    ? data.map(({ company_id, created_at, updated_at, ...rest }) => rest)
+    : data;
+  return ApiResponse.success(res, slim, 'Translation keys retrieved');
 });
 
 const getTranslationStats = asyncHandler(async (req, res) => {

@@ -127,7 +127,21 @@ const logout = asyncHandler(async (req, res) => {
  */
 const me = asyncHandler(async (req, res) => {
   const user = await authService.getProfile(req.user.id);
-  return ApiResponse.success(res, { user });
+  // Sent on every admin page load. The role's permissions came with every column + the full
+  // join row (~34 KB); the portal checks them by slug only (hooks/use-permission). Keep the
+  // fields anything reads, drop the rest (performance, 2026-12-04).
+  const plain = user && typeof user.toJSON === 'function' ? user.toJSON() : user;
+  if (plain?.role?.permissions) {
+    plain.role.permissions = plain.role.permissions.map((p) => ({
+      id: p.id,
+      slug: p.slug,
+      name: p.name,
+      module: p.module,
+      module_id: p.module_id,
+      RolePermission: p.RolePermission ? { requires_approval: p.RolePermission.requires_approval } : undefined,
+    }));
+  }
+  return ApiResponse.success(res, { user: plain });
 });
 
 /**

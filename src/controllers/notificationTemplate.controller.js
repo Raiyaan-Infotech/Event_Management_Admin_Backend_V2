@@ -14,8 +14,12 @@ const getVariables = asyncHandler(async (req, res) => {
 });
 
 const getSystemTriggers = asyncHandler(async (req, res) => {
+    // ?summary=1 (list + detail pages): without the suggested email/WhatsApp/in-app text,
+    // which only the create wizard needs - 109 KB -> a few KB (performance, 2026-12-04).
+    const all = notificationTemplateService.getSystemTriggers();
+    const summary = ['1', 'true'].includes(String(req.query.summary || ''));
     return ApiResponse.success(res, {
-        triggers: notificationTemplateService.getSystemTriggers(),
+        triggers: summary ? all.map(({ suggested, ...rest }) => rest) : all,
         sections: notificationTemplateService.getSections(),
         // Sender Email must be on one of these (SES verified domains).
         email_sender_domains: require('../services/sesMailer.service').allowedDomains(),

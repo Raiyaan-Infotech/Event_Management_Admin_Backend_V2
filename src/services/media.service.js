@@ -198,6 +198,7 @@ const dataUriToFile = (value, originalName = 'upload') => {
  * Upload file to configured storage
  */
 const upload = async (file, options = {}, companyId = 1) => {
+  bustList();
   try {
     // Apply image compression if enabled
     file = await maybeCompressImage(file);
@@ -384,6 +385,7 @@ const uploadS3 = async (file, filePath, config, isOverwrite = false) => {
  * Delete file from storage
  */
 const deleteFile = async (filePath, companyId = 1) => {
+  bustList();
   try {
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
@@ -448,6 +450,7 @@ const s3KeyFromUrl = (url, config = {}) => {
  * Never throws.
  */
 const deleteByUrl = async (url, companyId = 1) => {
+  bustList();
   try {
     if (!url || typeof url !== 'string') return false;
     const config = await getMediaSettings(companyId);
@@ -492,15 +495,24 @@ const uploadMultiple = async (files, options = {}, companyId = 1) => {
  * List files and folders in a directory
  * folder param = '' means root
  */
+// Media Files list cache (performance, 2026-12-04): listing S3 took ~660 ms on every open.
+// 30 s per company + folder; any upload / delete / rename / move / copy / new folder on this
+// server copy clears it. The other PM2 copy may show the old list for up to 30 s.
+const LIST_TTL_MS = 30 * 1000;
+const listCache = new Map();
+const bustList = () => listCache.clear();
+
 const listFiles = async (folder = '', companyId = 1) => {
   try {
+    const key = `${companyId}:${folder}`;
+    const hit = listCache.get(key);
+    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.data;
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
 
-    if (driver === 'local') {
-      return listFilesLocal(folder);
-    }
-    return listFilesS3(folder, config);
+    const data = driver === 'local' ? listFilesLocal(folder) : await listFilesS3(folder, config);
+    listCache.set(key, { at: Date.now(), data });
+    return data;
   } catch (error) {
     logger.logError(error);
     throw ApiError.internal('Failed to list files: ' + error.message);
@@ -601,6 +613,7 @@ const listFilesS3 = async (folder, config) => {
  * Create a folder
  */
 const createFolder = async (folder, companyId = 1) => {
+  bustList();
   try {
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
@@ -630,6 +643,7 @@ const createFolder = async (folder, companyId = 1) => {
  * Copy file (Local or S3)
  */
 const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
+  bustList();
   try {
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
@@ -679,6 +693,7 @@ const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
  * Move file (Local or S3)
  */
 const moveFile = async (sourcePath, targetFolder, companyId = 1) => {
+  bustList();
   try {
     const fileName = path.basename(sourcePath);
     const result = await copyFile(sourcePath, targetFolder, fileName, companyId);
@@ -694,6 +709,7 @@ const moveFile = async (sourcePath, targetFolder, companyId = 1) => {
  * Rename file or folder (Local or S3)
  */
 const renameFile = async (pathStr, newName, companyId = 1) => {
+  bustList();
   try {
     const targetFolder = path.dirname(pathStr) === '.' ? 'uploads' : path.dirname(pathStr);
     const result = await copyFile(pathStr, targetFolder === 'uploads' ? '' : targetFolder, newName, companyId);
