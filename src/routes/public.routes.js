@@ -26,6 +26,8 @@ router.post('/vendors/:slug/login-client', loginPublicVendorClient);
 // admin panel's Clients module lists. No session is issued — these accounts
 // have no portal to log into yet.
 router.post('/website-clients/register', authLimiter, websiteClientController.register);
+// "Send OTP" on the signup form: a 6-digit code on WhatsApp, which register then checks.
+router.post('/website-clients/signup/otp', authLimiter, websiteClientController.requestSignupOtp);
 // Verifies credentials, then opens a session row — see the controller. Rate
 // limited because this is the endpoint somebody points a password list at, and
 // until now nothing in this codebase was throttled at all.

@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const logger = require('../utils/logger');
+const settings = require('./msg91Settings.service');
 
 /**
  * WhatsApp OTP delivery via MSG91.
@@ -44,7 +45,33 @@ const TIMEOUT_MS = 10_000;
  * Read fresh on every send so the flags can be flipped in `.env` and picked up
  * on the next restart without this module caching a stale "not configured".
  */
-const config = () => ({
+/*
+  2026-12-03 (Jamal): the Super Admin's MSG91 page (msg91_configs) comes first, field by field;
+  `.env` fills whatever the page leaves empty. When the page has the WhatsApp number + template +
+  auth key, the page's switches decide on/off (provider Active, OTP channel, WhatsApp OTP toggle);
+  otherwise MSG91_OTP_ENABLED does, as before.
+*/
+const config = () => {
+    const env = envConfig();
+    const db = settings.current();
+    if (!db) return env;
+    const o = db.otp;
+    const merged = {
+        authKey: db.authKey || env.authKey,
+        template: o.wa_template || env.template,
+        number: o.wa_number || env.number,
+        namespace: o.wa_namespace || env.namespace,
+        language: o.wa_language || env.language,
+        withButton: o.wa_template ? o.wa_copy_button : env.withButton,
+        enabled: env.enabled,
+    };
+    if (db.authKey && o.wa_number && o.wa_template) {
+        merged.enabled = db.active && db.otpChannel && o.whatsapp_enabled;
+    }
+    return merged;
+};
+
+const envConfig = () => ({
     authKey: (process.env.MSG91_WA_AUTHKEY || '').trim(),
     template: (process.env.MSG91_OTP_TEMPLATE || '').trim(),
     number: (process.env.MSG91_WA_NUMBER || '').trim().replace(/\D/g, ''),
@@ -109,6 +136,7 @@ const toWhatsAppNumber = (dialCode, mobile) => {
  * leaving the flow intact.
  */
 const sendOtp = async ({ dialCode, mobile, code, purpose = 'login' }) => {
+    await settings.load();
     const c = config();
     const to = toWhatsAppNumber(dialCode, mobile);
 
@@ -187,6 +215,7 @@ const sendTemplate = async ({
     dialCode, mobile, name, bodyValues = [], headerText = [], headerImageUrl = null,
     buttons = [], language, purpose = 'template',
 }) => {
+    await settings.load();
     const c = config();
     const to = toWhatsAppNumber(dialCode, mobile);
 

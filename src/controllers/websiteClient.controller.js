@@ -548,6 +548,15 @@ const verifyPasswordResetCode = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, result, 'Code verified. Please choose a new password.');
 });
 
+// Signup OTP on WhatsApp (2026-12-03): the code Create Account then checks.
+const requestSignupOtp = asyncHandler(async (req, res) => {
+    const result = await require('../services/signupOtp.service').requestSignupOtp(req.body, vendorOf(req));
+    logger.logRequest(req, 'Signup OTP requested');
+    return ApiResponse.success(res, result, result.delivered
+        ? 'We have sent a 6-digit OTP to your WhatsApp.'
+        : 'WhatsApp is switched off on this server - use the code shown.');
+});
+
 const resetPassword = asyncHandler(async (req, res) => {
     const client = await websiteClientService.resetPassword(req.body, vendorOf(req));
     const mail = require('../services/notificationEmail.service');
@@ -557,6 +566,7 @@ const resetPassword = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+    requestSignupOtp,
     requestPasswordReset,
     verifyPasswordResetCode,
     resetPassword,

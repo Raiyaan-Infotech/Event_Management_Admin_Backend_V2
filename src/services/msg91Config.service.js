@@ -12,8 +12,8 @@ const { encrypt, decrypt } = require('../utils/secretBox');
  * unknown keys are dropped, every value is checked, and a save replaces that tab only.
  *
  * ── SAVED SETTINGS ONLY (2026-11-25) ───────────────────────────────────────────
- * Sending (msg91Sms.service.js, msg91Whatsapp.service.js) still reads MSG91 keys from .env.
- * Switching it to this row is the next step. The webhook URLs shown here have no receiver yet.
+ * Sending (msg91Sms.service.js, msg91Whatsapp.service.js) reads THIS row first and .env second,
+ * field by field (msg91Settings.service.js, 2026-12-03). The webhook URLs shown here have no receiver yet.
  * The one live call is `testConnection`, a read-only balance check that sends nothing.
  */
 
@@ -283,6 +283,8 @@ const updateSection = async (section, body = {}, userId = null) => {
     }
     await row.update(patch);
     logger.logDB('update', 'Msg91Config', `${row.id}:${section}`);
+    // Sending reads these settings (msg91Settings.service): pick the save up now.
+    require('./msg91Settings.service').refresh().catch(() => {});
     return present(row);
 };
 

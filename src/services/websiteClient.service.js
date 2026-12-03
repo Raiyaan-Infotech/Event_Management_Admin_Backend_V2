@@ -186,6 +186,17 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
     await assertEmailFree(payload.email, resolvedVendorId);
     await assertMobileFree(payload.mobile, resolvedVendorId);
 
+    // Signup OTP on WhatsApp (Jamal, 2026-12-03): a number is accepted only with the code
+    // sent to it by POST /public/website-clients/signup/otp. Checked last, so a wrong code
+    // is counted only when the rest of the form is fine.
+    let useSignupCode = null;
+    if (payload.mobile) {
+        useSignupCode = await require('./signupOtp.service').checkSignupOtp(
+            { dial_code: payload.dial_code, mobile: payload.mobile, otp: data.otp },
+            resolvedVendorId,
+        );
+    }
+
     // A public signup carries no company context, so this used to store NULL —
     // and every admin read scopes by `company_id` (base.service adds
     // `WHERE company_id = ?`), which NULL can never match. The rows existed but
@@ -197,8 +208,7 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
         resolvedCompanyId = vendor?.company_id ?? null;
     }
 
-    // Not verified: there is no SMS provider wired up, so the signup form's OTP
-    // is a local-only UI. The flags exist so turning that on is a flag flip.
+    // The mobile is verified by the WhatsApp signup OTP above; the email is not (yet).
     const created = await WebsiteClient.create({
         ...payload,
         vendor_id: resolvedVendorId,
@@ -208,10 +218,11 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
         subscription_plan_id: await require('./subscriptionPlan.service').getFreePlanId(resolvedCompanyId),
         source: 'website',
         email_verified: 0,
-        mobile_verified: 0,
+        mobile_verified: useSignupCode ? 1 : 0,
         is_active: 1,
         created_by: null,
     });
+    if (useSignupCode) useSignupCode();
 
     require('./notificationEmail.service').notifyEmail('account_registered', {
         to: created.email,

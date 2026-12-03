@@ -12,6 +12,8 @@ async function startServer() {
     const { sequelize } = require('./models');
     await sequelize.authenticate();
     console.log('Database connection established successfully.');
+    // MSG91 sending settings (admin page first, .env second) - warm the cache.
+    require('./services/msg91Settings.service').refresh().catch(() => {});
 
 
     const server = http.createServer(app);

@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const logger = require('../utils/logger');
+const settings = require('./msg91Settings.service');
 
 /**
  * SMS OTP delivery via MSG91's Flow (templated SMS) API.
@@ -46,7 +47,28 @@ const ENDPOINT = 'https://control.msg91.com/api/v5/flow/';
 /** Same reasoning as msg91Whatsapp.service.js's TIMEOUT_MS. */
 const TIMEOUT_MS = 10_000;
 
-const config = () => ({
+/*
+  2026-12-03 (Jamal): the Super Admin's MSG91 page comes first, field by field, `.env` second.
+  When the page has an auth key + MSG91 SMS template ID, its switches decide on/off (provider
+  Active, OTP channel, Enable SMS OTP); otherwise MSG91_SMS_OTP_ENABLED does, as before.
+*/
+const config = () => {
+    const env = envConfig();
+    const db = settings.current();
+    if (!db) return env;
+    const o = db.otp;
+    const merged = {
+        ...env,
+        authKey: db.authKey || env.authKey,
+        flowId: o.msg91_template_id || env.flowId,
+        otpVar: o.otp_variable || env.otpVar,
+        appHash: o.app_hash || env.appHash,
+    };
+    if (db.authKey && o.msg91_template_id) merged.enabled = db.active && db.otpChannel && o.sms_enabled;
+    return merged;
+};
+
+const envConfig = () => ({
     authKey: (process.env.MSG91_SMS_AUTHKEY || process.env.MSG91_WA_AUTHKEY || '').trim(),
 
     // The DLT-approved template's MSG91 flow id — NOT free text. Register the
@@ -91,6 +113,7 @@ const toSmsNumber = (dialCode, mobile) => {
  * the file header for why.
  */
 const sendOtp = async ({ dialCode, mobile, code, purpose = 'login' }) => {
+    await settings.load();
     const c = config();
     const to = toSmsNumber(dialCode, mobile);
 
