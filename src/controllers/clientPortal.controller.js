@@ -34,6 +34,8 @@ const eventOptions = asyncHandler(async (req, res) => {
         platform: clientPortalService.platformFromHeader(req.get('x-client')),
         // Create Event from a booked date: that booking's plan decides the options.
         bookingId: req.query.booking_id || null,
+        // Inside an event: THAT event's plan decides its sections (per-event plans, 2026-12-03).
+        eventId: req.query.event_id || null,
     });
     return ApiResponse.success(res, options, 'Event options retrieved');
 });

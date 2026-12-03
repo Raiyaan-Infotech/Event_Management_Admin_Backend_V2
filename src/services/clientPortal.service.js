@@ -438,12 +438,22 @@ const ownerGrantedMenuIds = async (ownerClientId) => {
  * features on mobile, portal sections in the portal — not which menus the plan
  * grants, which is the same everywhere.
  */
-const getEventOptions = async (clientId, { platform = 'website', bookingId = null } = {}) => {
+const getEventOptions = async (clientId, { platform = 'website', bookingId = null, eventId = null } = {}) => {
     // Per-event plans (2026-11-19): an event made from a booked date uses THAT booking's plan,
     // whatever (or whether any) plan the account has.
     if (bookingId) {
         const booking = await require('./clientBooking.service').getReservedBooking(clientId, bookingId);
         return getEventOptionsForPlan(clientId, booking.subscription_plan_id, { platform });
+    }
+    // Inside an existing event (2026-12-03): the event's own plan, so a client with no
+    // account plan is not locked out of an event they booked (Guests / RSVP showed
+    // "not included in your plan"). Only the client's own event; else the account plan.
+    if (eventId) {
+        const ev = await Event.findOne({
+            where: { id: Number(eventId) || 0, website_client_id: clientId },
+            attributes: ['id', 'subscription_plan_id'],
+        });
+        if (ev?.subscription_plan_id) return getEventOptionsForPlan(clientId, ev.subscription_plan_id, { platform });
     }
     return getEventOptionsForPlan(clientId, null, { platform });
 };
