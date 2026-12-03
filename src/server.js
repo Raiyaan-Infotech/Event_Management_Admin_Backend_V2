@@ -37,6 +37,10 @@ async function startServer() {
       require('./services/participantWaitlist.service').start();
       // Message Templates that fire on a date (reminders, digests, plan expiry).
       require('./services/organizerNotificationScheduler.service').start();
+      // One-time repair, no-op once done: client accounts with no company were hidden
+      // from Admin -> Clients (2026-12-03).
+      require('./services/websiteClient.service').backfillMissingCompany().catch((e) =>
+        console.error('Client company backfill failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }

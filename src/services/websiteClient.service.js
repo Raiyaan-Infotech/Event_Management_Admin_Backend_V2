@@ -601,11 +601,16 @@ const findClientByMobile = async (mobile, vendorId, { allowParticipant = true } 
 
         if (participant) {
             const nationalMobile = digits.length > 10 ? digits.slice(-10) : digits;
+            // company_id from the vendor, like register(): without it the account was
+            // invisible in Admin -> Clients (every admin read filters by company) but
+            // still held the number, so signup said "already exists" (Jamal, 2026-12-03).
+            const vendor = await Vendor.findByPk(resolvedVendorId, { attributes: ['id', 'company_id'] });
             client = await WebsiteClient.create({
                 name: participant.name || 'Participant',
                 dial_code: participant.dial_code || '+91',
                 mobile: nationalMobile,
                 vendor_id: resolvedVendorId,
+                company_id: vendor?.company_id ?? null,
                 source: 'website',
                 is_active: 1,
                 avatar_url: participant.photo || null,
@@ -1042,7 +1047,25 @@ const resetPassword = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     return client;
 };
 
+/**
+ * One-time repair (2026-12-03), safe to run again: accounts created without a company
+ * (old mobile-login participant accounts) get their vendor's company, so Admin -> Clients
+ * shows them and they can be edited / deleted there. Returns the number of rows fixed.
+ */
+const backfillMissingCompany = async () => {
+    const [, meta] = await WebsiteClient.sequelize.query(
+        `UPDATE website_clients wc
+           JOIN vendors v ON v.id = wc.vendor_id
+            SET wc.company_id = v.company_id
+          WHERE wc.company_id IS NULL AND v.company_id IS NOT NULL`
+    );
+    const fixed = Number(meta?.affectedRows ?? meta ?? 0) || 0;
+    if (fixed) logger.info?.(`[website_clients] gave a company to ${fixed} account(s) that had none`);
+    return fixed;
+};
+
 module.exports = {
+    backfillMissingCompany,
     requestPasswordReset,
     verifyPasswordResetCode,
     resetPassword,
