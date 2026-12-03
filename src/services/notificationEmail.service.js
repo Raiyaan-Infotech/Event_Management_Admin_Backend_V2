@@ -238,7 +238,9 @@ const requestValues = (req) => {
     const meta = req ? require('./clientSession.service').describeRequest(req) : {};
     return {
         login_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
-        device: meta.device_name || meta.os || 'Unknown device',
+        // device_name is "iOS · Mobile Safari" (already has the browser) and templates print
+        // "{{device}} · {{browser}}" -> the browser came out twice. The OS alone here.
+        device: meta.os || meta.device_name || 'Unknown device',
         browser: meta.browser || 'Unknown browser',
         ip_location: meta.ip_address || 'Unknown',
     };
