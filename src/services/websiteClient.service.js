@@ -95,9 +95,13 @@ const assertEmailFree = async (email, vendorId, excludeId = null) => {
     if (!existing) return;
 
     if (existing.deleted_at) {
-        throw ApiError.badRequest(
-            'An account with this email was removed previously. Please contact us to restore it.'
+        // Deleted before deletes stamped the email: free it now (same as the OAuth
+        // signup does) so the person can sign up again instead of being blocked.
+        await WebsiteClient.update(
+            { email: `${email}-d${Date.now().toString().slice(-13)}`.slice(0, 255) },
+            { where: { id: existing.id }, hooks: false, paranoid: false }
         );
+        return;
     }
     throw ApiError.badRequest('An account with this email already exists.');
 };
@@ -135,21 +139,20 @@ const assertMobileFree = async (mobile, vendorId, excludeId = null) => {
     };
     if (excludeId) where.id = { [Op.ne]: excludeId };
 
-    const existing = await WebsiteClient.findOne({
-        where,
-        attributes: ['id', 'deleted_at'],
-        paranoid: false,
-    });
-    if (!existing) return;
-
-    // Same reasoning as the email case: a removed row is not silently reused,
-    // because possession of a number is not proven at this point.
-    if (existing.deleted_at) {
-        throw ApiError.badRequest(
-            'An account with this mobile number was removed previously. Please contact us to restore it.'
+    const rows = await WebsiteClient.findAll({ where, attributes: ['id', 'mobile', 'deleted_at'], paranoid: false });
+    if (rows.some((r) => !r.deleted_at)) {
+        throw ApiError.badRequest('An account with this mobile number already exists.');
+    }
+    // Only removed accounts hold it. Deleting frees the email (stamped) so the person
+    // can sign up again; free the number the same way, or uniq_website_client_mobile
+    // blocks re-signup forever (Jamal, 2026-12-03). "d<id>:" keeps it unique in 20
+    // chars; mobile login reads live rows only, so nothing confuses the two.
+    for (const r of rows) {
+        await WebsiteClient.update(
+            { mobile: `d${r.id}:${r.mobile}`.slice(0, 20) },
+            { where: { id: r.id }, hooks: false, paranoid: false }
         );
     }
-    throw ApiError.badRequest('An account with this mobile number already exists.');
 };
 
 // ── Public: self-signup from the website ─────────────────────────────────────
