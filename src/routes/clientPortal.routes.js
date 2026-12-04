@@ -35,6 +35,7 @@ const organizerContactController = require('../controllers/clientOrganizerContac
 const agendaService = require('../services/clientAgenda.service');
 const eventNoticeController = require('../controllers/clientEventNotification.controller');
 const eventNoticeService = require('../services/clientEventNotification.service');
+const pushAudienceController = require('../controllers/clientPushAudience.controller');
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 const eventNotificationTemplateController = require('../controllers/clientEventNotificationTemplate.controller');
 const { isWebsiteClientAuthenticated } = require('../middleware/websiteClientAuth');
@@ -1114,6 +1115,20 @@ router.get('/event-notifications/:notificationId', eventNoticeController.getOne)
 router.put('/event-notifications/:notificationId', eventNoticeController.update);
 router.put('/event-notifications/:notificationId/reschedule', eventNoticeController.reschedule);
 router.delete('/event-notifications/:notificationId', eventNoticeController.remove);
+router.put('/event-notifications/:notificationId/cancel-schedule', eventNoticeController.cancelSchedule);
+router.post('/event-notifications/:notificationId/retry', eventNoticeController.retry);
+router.get('/events/:id/notifications/test-devices', eventNoticeController.testDevices);
+router.post('/events/:id/notifications/test', eventNoticeController.sendTest);
+
+/** Push Notifications → Audience (client portal, 2026-12-04). */
+router.get('/events/:id/push-audiences', pushAudienceController.list);
+router.post('/events/:id/push-audiences', pushAudienceController.create);
+router.get('/events/:id/push-audiences/options', pushAudienceController.options);
+router.get('/events/:id/push-audiences/:audienceId', pushAudienceController.getOne);
+router.put('/push-audiences/:audienceId', pushAudienceController.update);
+router.put('/push-audiences/:audienceId/members', pushAudienceController.setMembers);
+router.put('/push-audiences/:audienceId/status', pushAudienceController.setStatus);
+router.delete('/push-audiences/:audienceId', pushAudienceController.remove);
 
 /**
  * Event family list (the app's Edit Event → Family). Reads are open to the host

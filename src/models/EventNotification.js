@@ -30,10 +30,12 @@ module.exports = (sequelize) => {
         image_url: { type: DataTypes.STRING(500), allowNull: true },
 
         audience: {
-            type: DataTypes.ENUM('all', 'specific', 'groups'),
+            type: DataTypes.ENUM('all', 'specific', 'groups', 'audience'),
             allowNull: false,
             defaultValue: 'all',
         },
+        /** `event_push_audiences.id` — audience 'audience' (portal Push Notifications → Groups). */
+        audience_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         /** `event_participants.id` list — audience 'specific'. */
         participant_ids: { type: DataTypes.JSON, allowNull: true },
         /** ['bride'] / ['groom'] / both — audience 'groups'. Both = every side. */

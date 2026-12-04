@@ -209,6 +209,9 @@ db.EventMessageCampaign = require('./EventMessageCampaign')(sequelize, Sequelize
 // event_message_campaigns (the portal's Messages).
 db.EventNotification = require('./EventNotification')(sequelize, Sequelize);
 db.EventNotificationRecipient = require('./EventNotificationRecipient')(sequelize, Sequelize);
+// Push Notifications → Audience (client portal, 2026-12-04).
+db.EventPushAudience = require('./EventPushAudience')(sequelize, Sequelize);
+db.EventPushAudienceMember = require('./EventPushAudienceMember')(sequelize, Sequelize);
 db.ClientNotification = require('./ClientNotification')(sequelize, Sequelize);
 
 // Translations
@@ -539,6 +542,9 @@ db.EventNotification.belongsTo(db.Event, { foreignKey: 'event_id', as: 'event' }
 db.EventNotification.hasMany(db.EventNotificationRecipient, { foreignKey: 'notification_id', as: 'recipients' });
 db.EventNotificationRecipient.belongsTo(db.EventNotification, { foreignKey: 'notification_id', as: 'notification' });
 db.EventNotificationRecipient.belongsTo(db.EventParticipant, { foreignKey: 'participant_id', as: 'participant' });
+db.EventPushAudience.hasMany(db.EventPushAudienceMember, { foreignKey: 'audience_id', as: 'members' });
+db.EventPushAudienceMember.belongsTo(db.EventParticipant, { foreignKey: 'participant_id', as: 'participant' });
+db.EventNotification.belongsTo(db.EventPushAudience, { foreignKey: 'audience_id', as: 'pushAudience', constraints: false });
 
 // The notification feed. Both joins are optional and both are SET NULL in the
 // schema, so a row survives the event or guest it describes being deleted.

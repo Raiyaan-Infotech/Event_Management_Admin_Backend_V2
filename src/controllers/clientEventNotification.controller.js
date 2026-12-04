@@ -58,4 +58,26 @@ const uploadImage = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, result, 'Image uploaded.');
 });
 
-module.exports = { list, audience, getOne, create, update, reschedule, remove, uploadImage };
+const cancelSchedule = asyncHandler(async (req, res) => {
+    const notification = await service.cancelSchedule(req.websiteClient.id, req.params.notificationId);
+    return ApiResponse.success(res, { notification }, 'Schedule cancelled. The notification is back in Drafts.');
+});
+
+const retry = asyncHandler(async (req, res) => {
+    const result = await service.retry(req.websiteClient.id, req.params.notificationId);
+    return ApiResponse.success(res, result, outcomeMessage(result));
+});
+
+const testDevices = asyncHandler(async (req, res) => {
+    const result = await service.testDevices(req.websiteClient.id);
+    return ApiResponse.success(res, result, 'Devices loaded.');
+});
+
+const sendTest = asyncHandler(async (req, res) => {
+    const result = await service.sendTest(req.websiteClient.id, req.params.id, req.body);
+    return ApiResponse.success(res, result, 'Test notification sent to your device.');
+});
+
+module.exports = {
+    list, audience, getOne, create, update, reschedule, remove, uploadImage, cancelSchedule, retry, testDevices, sendTest,
+};

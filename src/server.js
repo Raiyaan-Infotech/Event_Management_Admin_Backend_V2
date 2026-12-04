@@ -44,6 +44,9 @@ async function startServer() {
       // Performance indexes (2026-12-04), added only when missing.
       require('./database/ensureIndexes').ensureIndexes().catch((e) =>
         console.error('Index check failed:', e.message));
+      // Push Notifications → Audience tables (2026-12-04), created only when missing.
+      require('./database/ensurePushAudience').ensurePushAudience().catch((e) =>
+        console.error('Push audience schema check failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }

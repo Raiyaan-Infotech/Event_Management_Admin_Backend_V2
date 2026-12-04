@@ -7,6 +7,7 @@ const logger = require('../utils/logger');
 const mediaService = require('./media.service');
 const pushSender = require('./pushSender.service');
 const feed = require('./clientNotification.service');
+const pushAudience = require('./clientPushAudience.service');
 
 const { Op } = Sequelize;
 
@@ -47,12 +48,14 @@ const { Op } = Sequelize;
 
 const TITLE_MAX = 100;
 const MESSAGE_MAX = 500;
-const AUDIENCES = ['all', 'specific', 'groups'];
+// 'audience' = a saved Push Notifications → Audience group (client portal, 2026-12-04).
+const AUDIENCES = ['all', 'specific', 'groups', 'audience'];
 const SIDES = ['bride', 'groom'];
 /** What the organizer can tick. Email and WhatsApp are not delivered. */
 const CHANNELS = ['in_app', 'push'];
 const ACTIONS = ['draft', 'send', 'schedule'];
-const EDITABLE = ['draft', 'scheduled'];
+// 'failed' too: the portal's Failed row has Edit (fix and send again, 2026-12-04).
+const EDITABLE = ['draft', 'scheduled', 'failed'];
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -135,6 +138,7 @@ const shape = (row) => {
         message: row.message || '',
         image_url: row.image_url || null,
         audience: row.audience,
+        audience_id: row.audience_id || null,
         participant_ids: listOf(row.participant_ids).map(Number).filter(Boolean),
         sides: listOf(row.sides),
         relationships: listOf(row.relationships),
@@ -155,6 +159,7 @@ const shape = (row) => {
 
 /** Who the stored audience is right now. */
 const resolveAudience = async (eventId, fields) => {
+    if (fields.audience === 'audience') return pushAudience.recipientsFor(eventId, fields.audience_id);
     const where = { event_id: eventId };
     if (fields.audience === 'specific') {
         const ids = listOf(fields.participant_ids).map(Number).filter(Boolean);
@@ -193,6 +198,7 @@ const readFields = (body = {}, action) => {
     if (image && !MEDIA_URL.test(image)) throw ApiError.badRequest('That image is not valid.');
 
     const audience = AUDIENCES.includes(body.audience) ? body.audience : 'all';
+    const audienceId = Number(body.audience_id) || null;
     const participantIds = [...new Set(listOf(body.participant_ids).map(Number).filter(Boolean))];
     const sides = [...new Set(listOf(body.sides).filter((s) => SIDES.includes(s)))];
     const relationships = [...new Set(
@@ -211,6 +217,9 @@ const readFields = (body = {}, action) => {
         if (audience === 'specific' && !participantIds.length) {
             throw ApiError.badRequest('Please choose at least one participant.');
         }
+        if (audience === 'audience' && !audienceId) {
+            throw ApiError.badRequest('Please choose an audience group.');
+        }
         if (audience === 'groups' && !sides.length) {
             throw ApiError.badRequest('Please choose the bride side, the groom side or both.');
         }
@@ -221,6 +230,7 @@ const readFields = (body = {}, action) => {
         message: message || null,
         image_url: image || null,
         audience,
+        audience_id: audience === 'audience' ? audienceId : null,
         participant_ids: audience === 'specific' ? participantIds : null,
         sides: audience === 'groups' ? sides : null,
         relationships: audience === 'groups' ? relationships : null,
@@ -358,12 +368,14 @@ const deliver = async (notification, event) => {
        (no Firebase config, say) — otherwise the counts tell the story. */
     const reasons = new Set(results.filter((r) => !r.ok).map((r) => r.reason));
     await notification.update({
-        status: 'sent',
+        // Push ticked and no device accepted it: Failed (portal list, 2026-12-04), so it can be retried.
+        status: push && !delivered ? 'failed' : 'sent',
         sent_at: now,
         recipients_count: rows.length,
         delivered_count: delivered,
         failed_count: failed,
-        failed_reason: !delivered && reasons.size === 1 ? String([...reasons][0]).slice(0, 255) : null,
+        failed_reason: delivered ? null
+            : String(reasons.size === 1 ? [...reasons][0] : (rows.find((r) => r.failed_reason)?.failed_reason || 'No device received it')).slice(0, 255),
     });
 
     return { recipients: rows.length, delivered, failed, push };
@@ -376,7 +388,7 @@ const commit = async (clientId, event, existing, body) => {
 
     if (action === 'draft') {
         const values = {
-            ...fields, status: 'draft', scheduled_at: null, timezone: null, recipients_count: 0,
+            ...fields, status: 'draft', scheduled_at: null, timezone: null, recipients_count: 0, failed_reason: null,
         };
         const row = existing
             ? await existing.update(values)
@@ -391,7 +403,7 @@ const commit = async (clientId, event, existing, body) => {
 
     if (action === 'schedule') {
         const values = {
-            ...fields, ...readSchedule(body), status: 'scheduled', recipients_count: audience.length,
+            ...fields, ...readSchedule(body), status: 'scheduled', failed_reason: null, recipients_count: audience.length,
         };
         const row = existing
             ? await existing.update(values)
@@ -401,8 +413,12 @@ const commit = async (clientId, event, existing, body) => {
         return { notification: shape(row), outcome: null };
     }
 
+    // A failed one sent again: its old recipient rows go, the new send writes fresh ones.
+    if (existing && existing.status === 'failed') {
+        await EventNotificationRecipient.destroy({ where: { notification_id: existing.id } });
+    }
     const values = {
-        ...fields, status: 'sending', scheduled_at: null, timezone: null, recipients_count: audience.length,
+        ...fields, status: 'sending', scheduled_at: null, timezone: null, failed_reason: null, recipients_count: audience.length,
     };
     const row = existing
         ? await existing.update(values)
@@ -425,10 +441,17 @@ const list = async (clientId, eventId) => {
         where: { event_id: event.id, website_client_id: clientId },
         order: [['created_at', 'DESC'], ['id', 'DESC']],
     });
-    return { notifications: rows.map(shape) };
+    const names = await pushAudience.namesFor(rows.map((r) => r.audience_id));
+    return {
+        notifications: rows.map((r) => ({ ...shape(r), audience_name: r.audience_id ? names.get(r.audience_id) || null : null })),
+    };
 };
 
-const getOne = async (clientId, id) => shape(await resolveNotification(clientId, id));
+const getOne = async (clientId, id) => {
+    const row = await resolveNotification(clientId, id);
+    const names = await pushAudience.namesFor([row.audience_id]);
+    return { ...shape(row), audience_name: row.audience_id ? names.get(row.audience_id) || null : null };
+};
 
 const create = async (clientId, eventId, body) => {
     const event = await resolveEvent(clientId, eventId);
@@ -465,6 +488,84 @@ const remove = async (clientId, id) => {
     }
     await row.destroy();
     return { id: row.id };
+};
+
+/** Cancel Schedule: back to Drafts, not sent at the scheduled time. */
+const cancelSchedule = async (clientId, id) => {
+    const row = await resolveNotification(clientId, id);
+    if (row.status !== 'scheduled') throw ApiError.badRequest('Only a scheduled notification can be cancelled.');
+    const [moved] = await EventNotification.update(
+        { status: 'draft', scheduled_at: null, timezone: null },
+        { where: { id: row.id, status: 'scheduled' } },
+    );
+    if (!moved) throw ApiError.badRequest('That notification is already being sent.');
+    return shape(await row.reload());
+};
+
+/** Retry a failed notification: sent again, now, to the same audience. */
+const retry = async (clientId, id) => {
+    const row = await resolveNotification(clientId, id);
+    if (row.status !== 'failed') throw ApiError.badRequest('Only a failed notification can be retried.');
+    const event = await resolveEvent(clientId, row.event_id);
+    const [claimed] = await EventNotification.update(
+        { status: 'sending', failed_reason: null },
+        { where: { id: row.id, status: 'failed' } },
+    );
+    if (!claimed) throw ApiError.badRequest('That notification is already being sent.');
+    await EventNotificationRecipient.destroy({ where: { notification_id: row.id } });
+    await row.reload();
+    try {
+        const outcome = await deliver(row, event);
+        return { notification: shape(row), outcome };
+    } catch (err) {
+        logger.logError(err);
+        await row.update({ status: 'failed', failed_reason: String(err.message).slice(0, 255) });
+        throw err;
+    }
+};
+
+/** The organizer's own app devices — Send Test's "My registered device". */
+const testDevices = async (clientId) => {
+    const rows = await ClientDeviceToken.findAll({
+        where: { website_client_id: clientId, is_active: true },
+        attributes: ['id', 'platform', 'device_name', 'last_seen_at'],
+        order: [['last_seen_at', 'DESC']],
+    });
+    return {
+        devices: rows.map((d) => ({
+            id: d.id, platform: d.platform, device_name: d.device_name || null, last_seen_at: d.last_seen_at || null,
+        })),
+    };
+};
+
+/**
+ * Send Test: the push goes ONLY to the organizer's own device(s) — no guest gets it, nothing is
+ * saved. `device_id` = one device; none = every device of the account.
+ */
+const sendTest = async (clientId, eventId, body = {}) => {
+    const event = await resolveEvent(clientId, eventId);
+    const title = String(body.title ?? '').trim();
+    if (!title) throw ApiError.badRequest('Please enter a notification title.');
+    const message = String(body.message ?? '').trim();
+    const where = { website_client_id: clientId, is_active: true };
+    if (Number(body.device_id)) where.id = Number(body.device_id);
+    const tokens = await ClientDeviceToken.findAll({ where, attributes: ['id', 'website_client_id', 'token'] });
+    if (!tokens.length) {
+        throw ApiError.badRequest('No registered device. Sign in to the EventInvit app on your phone with this account, then try again.');
+    }
+    const image = String(body.image_url ?? '').trim();
+    const results = await pushSender.sendToTokens(tokens, {
+        title: title.slice(0, TITLE_MAX),
+        body: message.slice(0, MESSAGE_MAX),
+        imageUrl: /^https?:\/\//i.test(image) ? image : null,
+        deepLink: `eventinvit://event/${event.id}`,
+        data: { type: 'event_notification_test', event_id: event.id },
+    });
+    const delivered = results.filter((r) => r.ok).length;
+    if (!delivered) {
+        throw ApiError.badRequest(`The test could not be delivered: ${results[0]?.reason || 'no device accepted it'}.`);
+    }
+    return { devices: tokens.length, delivered };
 };
 
 /**
@@ -565,6 +666,10 @@ module.exports = {
     update,
     reschedule,
     remove,
+    cancelSchedule,
+    retry,
+    testDevices,
+    sendTest,
     audienceOptions,
     uploadImage,
     sendDue,
