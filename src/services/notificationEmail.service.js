@@ -92,7 +92,12 @@ const sendAppChannels = async (t, triggerKey, all, { clientId, eventId, link }) 
         });
         out.in_app = row ? 'sent' : 'skipped';
     }
-    if (hasChannel(t, 'push')) {
+    // Organizers have no app: the only app that registers devices is the participant
+    // app, so an organizer template pushed there tells a guest about bookings,
+    // availability, plans ... Organizer templates stay on Email + the portal bell.
+    if (hasChannel(t, 'push') && t.audience === 'organizer') {
+        out.push = 'organizer template - not pushed to the participant app';
+    } else if (hasChannel(t, 'push')) {
         try {
             const { ClientDeviceToken } = require('../models');
             const tokens = await ClientDeviceToken.findAll({

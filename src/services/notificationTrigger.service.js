@@ -429,7 +429,9 @@ const triggerUsageAlert = async ({
                 meta: { kind, level, percent, template_id: template?.id || null },
             });
         }
-        if (channels.includes('push')) {
+        // Storage alerts are for the organizer, who has no app; the only devices are
+        // participant-app installs, so no push here (see notificationEmail.sendAppChannels).
+        if (channels.includes('push') && (template?.audience || 'organizer') !== 'organizer') {
             const tokens = await ClientDeviceToken.findAll({
                 where: { website_client_id: clientId, is_active: 1 },
                 attributes: ['id', 'token'],

@@ -882,9 +882,27 @@ async function deliverPush(campaign, eligible, { title, body, event, client }) {
         byClient.get(key).push(t);
     }
 
-    const results = await pushSender.sendToTokens(tokens, {
-        title,
-        body,
+    /*
+      Merge fields are filled PER GUEST, like WhatsApp / Email: a push used to
+      reach the phone as "Hi {first_name}" (seen on live 2026-12-04). Guests
+      whose rendered text is identical share one send, so a body without merge
+      fields is still a single batch.
+    */
+    const hostName = client?.name;
+    const groups = new Map();
+    for (const guest of eligible) {
+        const own = byClient.get(Number(guest.participant_client_id)) || [];
+        if (!own.length) continue;
+        const t = title ? render(title, { guest, event, hostName }) : title;
+        const b = render(body, { guest, event, hostName });
+        const key = `${t}\u0000${b}`;
+        if (!groups.has(key)) groups.set(key, { title: t, body: b, tokens: new Map() });
+        for (const tok of own) groups.get(key).tokens.set(tok.id, tok);
+    }
+
+    const results = (await Promise.all([...groups.values()].map((g) => pushSender.sendToTokens([...g.tokens.values()], {
+        title: g.title,
+        body: g.body,
         imageUrl: campaign.image_url,
         clickAction: campaign.click_action,
         deepLink: campaign.deep_link,
@@ -894,7 +912,7 @@ async function deliverPush(campaign, eligible, { title, body, event, client }) {
             event_id: event.id,
         },
         options: campaign.push_options,
-    });
+    })))).flat();
 
     const byToken = new Map(results.map((r) => [r.deviceTokenId, r]));
 
