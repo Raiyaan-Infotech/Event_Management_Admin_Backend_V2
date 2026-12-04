@@ -100,9 +100,27 @@ const PARTICIPANT_TYPES = [
     'event_updated',
     'event_cancelled',
 ];
-const audienceWhere = (audience) => (
-    audience === 'participant' ? { type: { [Op.in]: PARTICIPANT_TYPES } } : {}
-);
+/*
+  ⚠ welcome_invitation is written twice: to the welcomed guest AND, as a record,
+  to the host ("Hi QA Joiner One ..." in the host's own feed). Only the guest's
+  copy is theirs: its participant row belongs to this account. Checked on the row
+  itself, so copies stored before this rule are sorted correctly too.
+*/
+const audienceWhere = (audience, clientId) => {
+    if (audience !== 'participant') return {};
+    const id = Number(clientId) || 0;
+    return {
+        [Op.and]: [{
+            [Op.or]: [
+                { type: { [Op.in]: PARTICIPANT_TYPES.filter((t) => t !== 'welcome_invitation') } },
+                {
+                    type: 'welcome_invitation',
+                    participant_id: { [Op.in]: literal(`(SELECT ep.id FROM event_participants ep WHERE ep.participant_client_id = ${id})`) },
+                },
+            ],
+        }],
+    };
+};
 
 /* ── Writing ─────────────────────────────────────────────────────────────── */
 
@@ -230,7 +248,7 @@ const list = async (clientId, {
     const l = Math.min(50, Math.max(1, Number(limit) || 10));
     const event = eventIdOf(eventId);
 
-    const where = { website_client_id: clientId, ...audienceWhere(audience) };
+    const where = { website_client_id: clientId, ...audienceWhere(audience, clientId) };
     if (!includeArchived) where.archived_at = null;
     if (event) where.event_id = event;
     if (category && CATEGORIES.includes(category)) where.category = category;
@@ -344,7 +362,7 @@ const getStats = async (clientId, { eventId, audience } = {}) => {
         where: {
             website_client_id: clientId,
             archived_at: null,
-            ...audienceWhere(audience),
+            ...audienceWhere(audience, clientId),
             ...(event ? { event_id: event } : {}),
         },
         attributes: [
@@ -382,7 +400,7 @@ const getStats = async (clientId, { eventId, audience } = {}) => {
 /** Just the badge. One indexed COUNT — this runs on every page load. */
 const unreadCount = async (clientId, { audience } = {}) =>
     ClientNotification.count({
-        where: { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience) },
+        where: { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience, clientId) },
     });
 
 /* ── Flags ───────────────────────────────────────────────────────────────── */
@@ -420,7 +438,7 @@ const markRead = async (clientId, id, read = true) => {
  */
 const markAllRead = async (clientId, { category, eventId, audience } = {}) => {
     const event = eventIdOf(eventId);
-    const where = { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience) };
+    const where = { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience, clientId) };
     if (category && CATEGORIES.includes(category)) where.category = category;
     if (event) where.event_id = event;
     const [affected] = await ClientNotification.update(
