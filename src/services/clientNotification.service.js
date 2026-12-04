@@ -76,6 +76,34 @@ const TYPE_CATEGORY = {
 
 const CATEGORIES = ['rsvp', 'reminder', 'message', 'system', 'guest'];
 
+/**
+ * What the PARTICIPANT app may show (2026-12-04, Jamal).
+ *
+ * Organizer and participant are one account, so the feed holds both: "Callback
+ * Requested", bookings, storage, RSVPs received ... are the organizer's and
+ * belong in the client portal bell only. The app asks with
+ * `audience=participant` and sees just the rows written FOR a guest. A whitelist
+ * on purpose: a new organizer type stays out of the app until it is added here.
+ */
+const PARTICIPANT_TYPES = [
+    'welcome_invitation',
+    'event_notification',
+    'push_notification',
+    'contact_chat_reply',
+    'contact_chat_resolved',
+    'contact_chat_closed',
+    'live_stream_scheduled',
+    'live_stream_live',
+    // Guest-audience templates (type = trigger key), once something sends them.
+    'rsvp_confirmation',
+    'event_reminder',
+    'event_updated',
+    'event_cancelled',
+];
+const audienceWhere = (audience) => (
+    audience === 'participant' ? { type: { [Op.in]: PARTICIPANT_TYPES } } : {}
+);
+
 /* ── Writing ─────────────────────────────────────────────────────────────── */
 
 /**
@@ -196,13 +224,13 @@ const shape = (row) => {
  * notification.
  */
 const list = async (clientId, {
-    category, unread, search, eventId, page = 1, limit = 10, includeArchived = false,
+    category, unread, search, eventId, page = 1, limit = 10, includeArchived = false, audience,
 } = {}) => {
     const p = Math.max(1, Number(page) || 1);
     const l = Math.min(50, Math.max(1, Number(limit) || 10));
     const event = eventIdOf(eventId);
 
-    const where = { website_client_id: clientId };
+    const where = { website_client_id: clientId, ...audienceWhere(audience) };
     if (!includeArchived) where.archived_at = null;
     if (event) where.event_id = event;
     if (category && CATEGORIES.includes(category)) where.category = category;
@@ -231,7 +259,7 @@ const list = async (clientId, {
             offset: (p - 1) * l,
             limit: l,
         }),
-        getStats(clientId, { eventId: event }),
+        getStats(clientId, { eventId: event, audience }),
         listEvents(clientId),
     ]);
 
@@ -310,12 +338,13 @@ const listEvents = async (clientId) => {
  * reporting the search. The one exception is `eventId`: a feed opened on one
  * event counts that event, or its tabs would promise rows the list cannot show.
  */
-const getStats = async (clientId, { eventId } = {}) => {
+const getStats = async (clientId, { eventId, audience } = {}) => {
     const event = eventIdOf(eventId);
     const byCategory = await ClientNotification.findAll({
         where: {
             website_client_id: clientId,
             archived_at: null,
+            ...audienceWhere(audience),
             ...(event ? { event_id: event } : {}),
         },
         attributes: [
@@ -351,9 +380,9 @@ const getStats = async (clientId, { eventId } = {}) => {
 };
 
 /** Just the badge. One indexed COUNT — this runs on every page load. */
-const unreadCount = async (clientId) =>
+const unreadCount = async (clientId, { audience } = {}) =>
     ClientNotification.count({
-        where: { website_client_id: clientId, is_read: false, archived_at: null },
+        where: { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience) },
     });
 
 /* ── Flags ───────────────────────────────────────────────────────────────── */
@@ -389,16 +418,16 @@ const markRead = async (clientId, id, read = true) => {
  * the RSVP tab must not silently clear the System tab the client has not
  * looked at.
  */
-const markAllRead = async (clientId, { category, eventId } = {}) => {
+const markAllRead = async (clientId, { category, eventId, audience } = {}) => {
     const event = eventIdOf(eventId);
-    const where = { website_client_id: clientId, is_read: false, archived_at: null };
+    const where = { website_client_id: clientId, is_read: false, archived_at: null, ...audienceWhere(audience) };
     if (category && CATEGORIES.includes(category)) where.category = category;
     if (event) where.event_id = event;
     const [affected] = await ClientNotification.update(
         { is_read: true, read_at: new Date() },
         { where },
     );
-    return { marked: affected, stats: await getStats(clientId, { eventId: event }) };
+    return { marked: affected, stats: await getStats(clientId, { eventId: event, audience }) };
 };
 
 /**

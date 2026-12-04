@@ -84,13 +84,15 @@ const listNotifications = asyncHandler(async (req, res) => {
         eventId: req.query.event_id,
         page: req.query.page,
         limit: req.query.limit,
+        // The participant app sends audience=participant: guest rows only, no organizer alerts.
+        audience: req.query.audience,
     });
     return ApiResponse.success(res, data, 'Notifications retrieved');
 });
 
 /** The badge on its own — one indexed COUNT, called on every page load. */
 const notificationCount = asyncHandler(async (req, res) => {
-    const unread = await notificationService.unreadCount(req.websiteClient.id);
+    const unread = await notificationService.unreadCount(req.websiteClient.id, { audience: req.query.audience });
     return ApiResponse.success(res, { unread }, 'Unread count retrieved');
 });
 
@@ -110,6 +112,7 @@ const markAllRead = asyncHandler(async (req, res) => {
     const data = await notificationService.markAllRead(req.websiteClient.id, {
         category: req.body?.category || req.query.category,
         eventId: req.body?.event_id || req.query.event_id,
+        audience: req.body?.audience || req.query.audience,
     });
     return ApiResponse.success(res, data, `${data.marked} marked as read`);
 });
