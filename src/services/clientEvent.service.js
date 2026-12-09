@@ -1665,6 +1665,9 @@ const updateEvent = async (clientId, eventId, body) => {
     }
 
     const statusBefore = event.status;
+    // What the guests were told: date / time / venue, to tell them when it changes.
+    const GUEST_FIELDS = ['start_date', 'start_time', 'end_date', 'end_time', 'venue_name', 'venue_address'];
+    const guestBefore = GUEST_FIELDS.map((f) => String(event[f] ?? ''));
     // Editing does NOT reissue the QR: it is bound to the event id, a scan reads
     // the live event, and a code already printed or shared must keep matching.
     // Only an event that somehow has no code yet is given one.
@@ -1682,6 +1685,15 @@ const updateEvent = async (clientId, eventId, body) => {
 
     // Status changed: draft -> live = event_published; -> cancelled = event_cancelled_organizer.
     if (event.status !== statusBefore) notifyEventStatus(clientId, event, statusBefore);
+
+    // Guest templates (in-app / push as ticked): cancelled, or date / time / venue changed.
+    const guestTrigger = require('./notificationTrigger.service');
+    if (event.status === 'cancelled' && statusBefore !== 'cancelled') {
+        guestTrigger.notifyGuests('event_cancelled', { eventId: event.id });
+    } else if (event.status !== 'draft' && event.status !== 'cancelled'
+        && GUEST_FIELDS.some((f, i) => String(event[f] ?? '') !== guestBefore[i])) {
+        guestTrigger.notifyGuests('event_updated', { eventId: event.id });
+    }
 
     return getEventById(clientId, eventId);
 };

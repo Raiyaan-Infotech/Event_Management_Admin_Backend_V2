@@ -429,9 +429,8 @@ const triggerUsageAlert = async ({
                 meta: { kind, level, percent, template_id: template?.id || null },
             });
         }
-        // Storage alerts are for the organizer, who has no app; the only devices are
-        // participant-app installs, so no push here (see notificationEmail.sendAppChannels).
-        if (channels.includes('push') && (template?.audience || 'organizer') !== 'organizer') {
+        // Push ticked = pushed, like Email (Jamal, 2026-12-09).
+        if (channels.includes('push')) {
             const tokens = await ClientDeviceToken.findAll({
                 where: { website_client_id: clientId, is_active: 1 },
                 attributes: ['id', 'token'],
@@ -485,7 +484,108 @@ const checkUsageCrossing = (clientId, kind, usedBefore, added, limit, extra = {}
 const checkStorageCrossing = (clientId, usedBefore, added, limitBytes) =>
     checkUsageCrossing(clientId, 'storage', usedBefore, added, limitBytes);
 
+/**
+ * Guest-side transactional template (RSVP confirmed, event updated / cancelled,
+ * reminder, contact chat reply): sent to each guest's app account on the channels
+ * ticked on the template (in_app, push) — "push ticked = pushed, like Email"
+ * (Jamal, 2026-12-09). Obeys the organizer's per-event on/off switch.
+ * Only guests who joined the app (participant_client_id) can be reached.
+ *
+ *   guests: EventParticipant rows / plain objects, or omit for every joined guest.
+ *   values: extra {{variables}} on top of the event + guest ones.
+ */
+const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null } = {}) => {
+    const event = await Event.findByPk(ev?.id || eventId, {
+        attributes: ['id', 'name', 'start_date', 'start_time', 'venue_name', 'venue_address',
+            'website_client_id', 'company_id', 'event_category_id'],
+        paranoid: false,
+    });
+    if (!event) return { status: 'skipped', reason: 'event not found' };
+
+    const template = await findApplicableTemplate(triggerKey, event);
+    if (!template) return { status: 'skipped', reason: 'no active template' };
+    if (!(await isTemplateEnabledForEvent(event.id, template.id))) return { status: 'skipped', reason: 'turned off for this event' };
+
+    const channels = Array.isArray(template.channels) ? template.channels : [];
+    if (!channels.includes('in_app') && !channels.includes('push')) return { status: 'skipped', reason: 'no app channel ticked' };
+
+    let list = guests;
+    if (!list) {
+        list = await EventParticipant.findAll({
+            where: { event_id: event.id, participant_client_id: { [Op.ne]: null } },
+            attributes: ['id', 'name', 'participant_client_id'],
+        });
+    }
+    list = list.filter((g) => g && g.participant_client_id);
+    if (!list.length) return { status: 'skipped', reason: 'no guest with the app' };
+
+    const base = {
+        event_name: event.name || '',
+        event_date: formatDate(event.start_date),
+        event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
+        venue_name: event.venue_name || event.venue_address || '',
+        event_link: `eventinvit.app/e/${event.id}`,
+        ...values,
+    };
+    const deepLink = link || template.action_url || `/dashboard/events/${event.id}`;
+    const companyId = event.company_id ?? template.company_id ?? 1;
+    const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+    const ids = [...new Set(list.map((g) => Number(g.participant_client_id)))];
+    const tokens = channels.includes('push')
+        ? await ClientDeviceToken.findAll({
+            where: { website_client_id: { [Op.in]: ids }, is_active: 1 },
+            attributes: ['id', 'token', 'website_client_id'],
+        })
+        : [];
+
+    let inApp = 0; let pushed = 0; let pushTried = 0;
+    const done = new Set();
+    for (const g of list) {
+        const cid = Number(g.participant_client_id);
+        if (done.has(cid)) continue;
+        done.add(cid);
+        const vars = { ...base, guest_name: g.name || 'Guest' };
+        const title = renderPlaceholders(template.title, vars);
+        const body = renderPlaceholders(template.content, vars);
+        if (channels.includes('in_app')) {
+            const row = await notifications.notify(cid, {
+                type: triggerKey, title, body, eventId: event.id, companyId, link: deepLink,
+                meta: { template_id: template.id, trigger_key: triggerKey },
+            }).catch(() => null);
+            if (row) inApp += 1;
+        }
+        const mine = tokens.filter((t) => Number(t.website_client_id) === cid);
+        if (mine.length) {
+            pushTried += mine.length;
+            try {
+                const r = await pushSender.sendToTokens(mine, {
+                    title, body: oneLine(body), imageUrl: template.image_url || undefined, deepLink,
+                    data: { type: triggerKey, template_id: String(template.id), event_id: String(event.id) },
+                });
+                pushed += (r || []).filter((x) => x.ok).length;
+            } catch (err) {
+                logger.warn?.(`[NotificationTrigger] ${triggerKey} push failed: ${err.message}`);
+            }
+        }
+    }
+    const result = { status: 'sent', template_id: template.id, guests: done.size, in_app: inApp, push: `${pushed}/${pushTried} devices` };
+    logger.info?.(`[NotificationTrigger] ${triggerKey} template #${template.id} event ${event.id}: guests ${done.size}; in-app ${inApp}; push ${result.push}`);
+    return result;
+};
+
+/** Fire-and-forget form of sendGuestTemplate — never slows or breaks the request. */
+const notifyGuests = (triggerKey, opts = {}) => {
+    setImmediate(() => {
+        sendGuestTemplate(triggerKey, opts).catch((err) => {
+            logger.warn?.(`[NotificationTrigger] ${triggerKey} failed: ${err.message}`);
+        });
+    });
+};
+
 module.exports = {
+    sendGuestTemplate,
+    notifyGuests,
     triggerUsageAlert,
     checkUsageCrossing,
     triggerStorageAlert,

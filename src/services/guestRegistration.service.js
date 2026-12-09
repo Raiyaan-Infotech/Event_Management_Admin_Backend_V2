@@ -1123,6 +1123,15 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
     await guest.reload();
     await recordGuestAnswer(guest, before, data, clientId);
 
+    // "RSVP Confirmed" template to the guest on its ticked channels (in-app / push).
+    if (['yes', 'maybe'].includes(String(guest.response_type))) {
+        require('./notificationTrigger.service').notifyGuests('rsvp_confirmation', {
+            eventId: event.id,
+            guests: [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }],
+            values: { rsvp_status: guest.response_type === 'yes' ? 'Attending' : 'Maybe' },
+        });
+    }
+
     return getMyRsvp(clientId, eventId);
 };
 

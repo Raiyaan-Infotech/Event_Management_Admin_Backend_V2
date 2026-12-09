@@ -10,6 +10,7 @@ const logger = require('../utils/logger');
  *
  *   09:00  event_approaching         event starts in 7 days
  *          event_reminder_organizer  event starts tomorrow
+ *          event_reminder            same, to the event's guests (in-app / push)
  *          event_started             event starts today
  *          event_summary             event ended yesterday
  *          booking_unused_reminder   booked date in 7 or 2 days, no event created on it
@@ -109,7 +110,12 @@ const morning = async () => {
     const out = {};
 
     out.event_approaching = await sendForEvents('event_approaching', await liveEvents({ start_date: istDate(7) }), { days_remaining: '7' });
-    out.event_reminder_organizer = await sendForEvents('event_reminder_organizer', await liveEvents({ start_date: istDate(1) }));
+    const tomorrow = await liveEvents({ start_date: istDate(1) });
+    out.event_reminder_organizer = await sendForEvents('event_reminder_organizer', tomorrow);
+    // Guests: "Reminder: <event> is Tomorrow!" on the template's ticked channels (in-app / push).
+    const guestTrigger = require('./notificationTrigger.service');
+    for (const e of tomorrow) await guestTrigger.sendGuestTemplate('event_reminder', { eventId: e.id }).catch(() => null);
+    out.event_reminder = tomorrow.length;
     out.event_started = await sendForEvents('event_started', await liveEvents({ start_date: today }));
     out.event_summary = await sendForEvents('event_summary', await liveEvents(endsOn(istDate(-1))));
 

@@ -401,13 +401,30 @@ const postTeamMessage = async (event, chat, senderId, rawBody, file, rawReplyTo 
         // Writing to a removed conversation brings it back.
         ...(chat.status === 'removed' ? { status: 'open', remove_reason: null, removed_at: null } : {}),
     });
-    // The participant's bell: "<contact> replied" (in-app; never throws).
-    require('./clientNotification.service').notify(chat.participant_client_id, {
+    // The participant is told on the "Contact chat reply" template's ticked channels
+    // (in-app / push). The old built-in bell only while no template exists for it.
+    const bell = () => require('./clientNotification.service').notify(chat.participant_client_id, {
         type: 'contact_chat_reply',
         title: `${event.organizer || 'The contact person'} replied`,
         body: lineOf(body, media?.photo),
         eventId: event.id,
         meta: { chat_id: chat.id },
+    });
+    setImmediate(async () => {
+        try {
+            const guest = await EventParticipant.findOne({
+                where: { event_id: event.id, participant_client_id: chat.participant_client_id },
+                attributes: ['id', 'name', 'participant_client_id'],
+            });
+            const r = await require('./notificationTrigger.service').sendGuestTemplate('contact_chat_reply', {
+                eventId: event.id,
+                guests: [guest || { name: 'Guest', participant_client_id: chat.participant_client_id }],
+                values: { organizer_name: event.organizer || '', message: lineOf(body, media?.photo) },
+            });
+            if (r.reason === 'no active template') await bell();
+        } catch (err) {
+            await bell().catch(() => null);
+        }
     });
     return (await shapeMessages([msg.get({ plain: true })], senderId, event))[0];
 };
