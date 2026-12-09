@@ -12,7 +12,11 @@ const eventNotifications = require('./clientEventNotification.service');
  */
 let task = null;
 
-const runOnce = () => eventNotifications.sendDue();
+// Also: scheduled invitation emails (Share with Guests → Schedule).
+const runOnce = async () => {
+    await eventNotifications.sendDue();
+    await require('./clientInvitationSend.service').deliverDue();
+};
 
 const start = () => {
     if (task) return task;

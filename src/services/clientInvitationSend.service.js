@@ -15,12 +15,12 @@ const ApiError = require('../utils/apiError');
  * stamped invited (`invited_at`, `invite_channels`, `invite_message`) exactly as
  * the Share Event popup's Send does.
  *
- * ⚠ NOTHING IS DELIVERED YET (Jamal, 2026-11-18: "save this data into db for
- * now"). There is no WhatsApp Business account or SMTP here, so a send is
- * written as `recorded`, never `sent` — a row that said "sent" would be
- * indistinguishable from a real delivery once a provider is connected.
- * A scheduled send is written as `scheduled` and the guest is not stamped until
- * it goes out (a scheduler / provider will do that later).
+ * EMAIL IS DELIVERED (Jamal, 2026-12-09): each guest gets the message with the
+ * placeholders filled, through SES; the row becomes `sent` or `failed` and the
+ * organizer gets the invitation_delivery_report. A scheduled email is sent by
+ * eventNotificationScheduler (deliverDue) when its time comes.
+ * WHATSAPP IS NOT YET (no WhatsApp Business account): written as `recorded`,
+ * never `sent`.
  *
  * No RSVP anywhere here (Jamal: "don't use RSVP in the list page"). "Joined" =
  * the guest has scanned the QR and become a participant of the event.
@@ -36,10 +36,196 @@ const ownEvent = async (clientId, rawId) => {
     if (!Number.isInteger(id) || id <= 0) throw ApiError.badRequest('Choose an event.');
     const event = await Event.findOne({
         where: { id, website_client_id: clientId },
-        attributes: ['id', 'name', 'host_one', 'host_two', 'start_date', 'start_time', 'venue_name', 'venue_address', 'qr_token'],
+        attributes: EVENT_ATTRS,
     });
     if (!event) throw ApiError.notFound('Event not found.');
     return event;
+};
+
+const EVENT_ATTRS = ['id', 'name', 'host_one', 'host_two', 'start_date', 'start_time', 'end_date', 'end_time',
+    'venue_name', 'venue_address', 'venue_landmark', 'venue_map_link', 'organizer', 'contact_phone',
+    'contact_email', 'invitation_image', 'event_category_id', 'qr_token'];
+
+/* ── Email delivery (Jamal, 2026-12-09: "send by email … we have to do that") ── */
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const prettyDate = (d) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+    return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : '';
+};
+const prettyTime = (t) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ''));
+    if (!m) return '';
+    const h = Number(m[1]);
+    return `${String(h % 12 || 12).padStart(2, '0')}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
+};
+const portalUrl = () => require('./notificationEmail.service').portalUrl();
+const inviteLink = (event) => (event.qr_token ? `${portalUrl()}/e/${event.qr_token}` : '');
+const eventCode = (event) => {
+    const d = String(event.start_date || '').replace(/-/g, '').slice(0, 8);
+    return d ? `EVT${d}-${String(event.id).padStart(3, '0')}` : '';
+};
+
+/** The same placeholders the Share with Guests screen offers (share-guests.tsx). */
+const placeholderValues = (event, guest) => {
+    const venueName = event.venue_name || '';
+    const venueAddress = event.venue_address || '';
+    return {
+        guest_name: guest.name || '',
+        event_name: event.name || '',
+        couple_names: [event.host_one, event.host_two].filter(Boolean).join(' & '),
+        groom_name: event.host_one || '',
+        bride_name: event.host_two || '',
+        event_date: prettyDate(event.start_date),
+        event_time: prettyTime(event.start_time),
+        end_date: prettyDate(event.end_date),
+        end_time: prettyTime(event.end_time),
+        venue: [venueName, venueAddress].filter(Boolean).join(', '),
+        venue_name: venueName,
+        venue_address: venueAddress,
+        venue_landmark: event.venue_landmark || '',
+        map_link: event.venue_map_link || '',
+        organizer: event.organizer || '',
+        contact_phone: event.contact_phone || '',
+        contact_email: event.contact_email || '',
+        event_code: eventCode(event),
+        invitation_link: inviteLink(event),
+    };
+};
+
+/** Fills {placeholders}; a line whose placeholders are all empty is dropped (as on screen). */
+const renderInvite = (text, values) => String(text || '').split('\n').map((line) => {
+    const keys = [...line.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => k in values);
+    if (keys.length && keys.every((k) => !values[k])) return null;
+    return line.replace(/\{(\w+)\}/g, (all, k) => (k in values ? values[k] : all));
+}).filter((l) => l !== null).join('\n');
+
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const linkify = (html) => html.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#e6007e">$1</a>');
+const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+const buildInviteEmail = (event, guest, subject, message) => {
+    const { wrapWithBaseTemplate } = require('../utils/baseEmailTemplate');
+    const values = placeholderValues(event, guest);
+    const body = renderInvite(message, values);
+    const img = /^https?:\/\//i.test(event.invitation_image || '')
+        ? `<p style="margin:0 0 20px"><img src="${esc(event.invitation_image)}" alt="${esc(event.name)}" style="max-width:100%;border-radius:8px"></p>`
+        : '';
+    const link = values.invitation_link;
+    const button = link
+        ? `<p style="margin:24px 0"><a href="${esc(link)}" style="background:#e6007e;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">Open your invitation</a></p>`
+        : '';
+    const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email : '';
+    return {
+        subject: renderInvite(subject, values).replace(/\s+/g, ' ').trim() || event.name,
+        html: wrapWithBaseTemplate(`${img}<div style="font-size:15px">${linkify(esc(body).replace(/\n/g, '<br>'))}</div>${button}`, {
+            appName: 'EventInvit', appUrl: portalUrl(), primaryColor: '#e6007e', replyTo,
+        }),
+        replyTo: replyTo || undefined,
+        fromName: (values.couple_names || event.name || 'EventInvit').slice(0, 60),
+    };
+};
+
+const FROM_ADDRESS = () => process.env.INVITATION_FROM_EMAIL || 'invitations@eventinvit.in';
+
+/**
+ * Emails the given invitation_sends rows (channel email) and marks each sent or
+ * failed. Then the organizer gets the invitation_delivery_report. Returns counts.
+ */
+const deliverEmails = async (client, event, rows) => {
+    if (!rows.length) return { sent: 0, failed: 0 };
+    const emailSender = require('./emailSender.service');
+    const guests = await Guest.findAll({
+        where: { id: { [Op.in]: rows.map((r) => r.guest_id) } },
+        attributes: ['id', 'name', 'email'],
+        paranoid: false,
+    });
+    const byId = new Map(guests.map((g) => [g.id, g]));
+    const sentIds = [];
+    const failed = [];
+    const queue = [...rows];
+    const worker = async () => {
+        for (let r = queue.shift(); r; r = queue.shift()) {
+            const g = byId.get(r.guest_id);
+            try {
+                if (!g || !g.email) throw new Error('Guest has no email address.');
+                const mail = buildInviteEmail(event, g, r.subject || event.name, r.message);
+                await emailSender.sendDirect({
+                    to: g.email, subject: mail.subject, body: mail.html,
+                    fromName: mail.fromName, fromAddress: FROM_ADDRESS(), replyTo: mail.replyTo,
+                });
+                sentIds.push(r.id);
+            } catch (err) {
+                failed.push({ id: r.id, reason: String(err.message || 'Could not send').slice(0, 250) });
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(5, rows.length) }, worker));
+
+    const now = new Date();
+    if (sentIds.length) {
+        await InvitationSend.update({ status: 'sent', sent_at: now, failed_reason: null }, { where: { id: { [Op.in]: sentIds } } });
+    }
+    for (const f of failed) {
+        await InvitationSend.update({ status: 'failed', failed_reason: f.reason }, { where: { id: f.id } });
+    }
+
+    const mail = require('./notificationEmail.service');
+    mail.notifyClient('invitation_delivery_report', client, {
+        eventId: event.id,
+        eventCategoryId: event.event_category_id,
+        link: `/dashboard/events/${event.id}`,
+        values: {
+            event_name: event.name,
+            sent: String(rows.length),
+            delivered: String(sentIds.length),
+            failed: String(failed.length),
+            event_link: `${mail.portalUrl()}/dashboard/events/${event.id}`,
+        },
+    });
+    return { sent: sentIds.length, failed: failed.length };
+};
+
+/** Scheduler (every minute): email the scheduled invitations whose time has come. */
+const deliverDue = async () => {
+    const due = await InvitationSend.findAll({
+        where: { channel: 'email', status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
+        limit: 200,
+        order: [['scheduled_at', 'ASC']],
+    });
+    if (!due.length) return 0;
+    // Claim first so a second run never sends the same row twice.
+    const [claimed] = await InvitationSend.update(
+        { status: 'recorded' },
+        { where: { id: { [Op.in]: due.map((r) => r.id) }, status: 'scheduled' } },
+    );
+    if (!claimed) return 0;
+    const { WebsiteClient } = require('../models');
+    const groups = new Map();
+    for (const r of due) {
+        const k = `${r.website_client_id}:${r.event_id}`;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(r);
+    }
+    for (const list of groups.values()) {
+        const { website_client_id: clientId, event_id: eventId } = list[0];
+        const [client, event] = await Promise.all([
+            WebsiteClient.findByPk(clientId, { attributes: ['id', 'name', 'email'] }),
+            Event.findOne({ where: { id: eventId, website_client_id: clientId }, attributes: EVENT_ATTRS }),
+        ]);
+        if (!client || !event) {
+            await InvitationSend.update({ status: 'failed', failed_reason: 'Event or account no longer exists.' },
+                { where: { id: { [Op.in]: list.map((r) => r.id) } } });
+            continue;
+        }
+        const now = new Date();
+        await Guest.update(
+            { invited_at: now, invite_channels: ['email'], invite_message: String(list[0].message || '').slice(0, 1000) },
+            { where: { website_client_id: clientId, id: { [Op.in]: list.map((r) => r.guest_id) } } },
+        );
+        await deliverEmails(client, event, list);
+    }
+    return due.length;
 };
 
 /** Can this guest be reached on this channel? */
@@ -97,8 +283,9 @@ const getAudience = async (client, { eventId } = {}) => {
                 ? { id: g.group_id, name: groupById.get(g.group_id).name, color: groupById.get(g.group_id).color }
                 : null,
         })),
-        // No provider is connected: the screen says so instead of implying delivery.
+        // Email goes out for real (SES); WhatsApp is still only recorded.
         delivery_connected: false,
+        email_connected: true,
     };
 };
 
@@ -150,8 +337,8 @@ const send = async (client, body = {}) => {
     const batchKey = crypto.randomBytes(12).toString('hex');
     const status = scheduledAt ? 'scheduled' : 'recorded';
 
-    await sequelize.transaction(async (t) => {
-        await InvitationSend.bulkCreate(eligible.map((g) => ({
+    const rows = await sequelize.transaction(async (t) => {
+        const created = await InvitationSend.bulkCreate(eligible.map((g) => ({
             website_client_id: client.id,
             event_id: event.id,
             guest_id: g.id,
@@ -171,17 +358,24 @@ const send = async (client, body = {}) => {
                 { where: { website_client_id: client.id, id: { [Op.in]: eligible.map((g) => g.id) } }, transaction: t },
             );
         }
+        return created;
     });
+
+    // Email now = really sent; WhatsApp stays `recorded` until a provider is connected.
+    let outcome = null;
+    if (channel === 'email' && !scheduledAt) outcome = await deliverEmails(client, event, rows);
 
     return {
         batch_key: batchKey,
         channel,
-        status,
+        status: outcome ? (outcome.sent ? 'sent' : 'failed') : status,
         recipients: eligible.length,
+        delivered: outcome ? outcome.sent : 0,
+        failed: outcome ? outcome.failed : 0,
         skipped,
         scheduled_at: scheduledAt,
         sent_at: scheduledAt ? null : now,
-        delivery_connected: false,
+        delivery_connected: channel === 'email',
     };
 };
 
@@ -335,7 +529,12 @@ const resend = async (client, id) => {
         await Guest.update({ invited_at: now }, { where: { id: guest.id }, transaction: t });
         return r;
     });
-    return { id: created.id, status: created.status, sent_at: created.sent_at, delivery_connected: false };
+    if (created.channel === 'email') {
+        const event = await ownEvent(client.id, row.event_id);
+        await deliverEmails(client, event, [created]);
+        await created.reload();
+    }
+    return { id: created.id, status: created.status, sent_at: created.sent_at, failed_reason: created.failed_reason || null, delivery_connected: created.channel === 'email' };
 };
 
 /** Remove Recipient: the row leaves the list (soft delete). The guest is untouched. */
@@ -345,4 +544,4 @@ const remove = async (client, id) => {
     return { id: row.id };
 };
 
-module.exports = { getAudience, send, list, resend, remove, CHANNELS, STATUSES };
+module.exports = { getAudience, send, list, resend, remove, deliverDue, renderInvite, placeholderValues, CHANNELS, STATUSES };

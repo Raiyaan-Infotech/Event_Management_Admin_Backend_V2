@@ -239,6 +239,14 @@ const triggerWelcomeInvitation = async ({
             if (guestExists) validGuestId = guest.id;
         }
 
+        // Email ticked -> the welcomed guest only (never the host), like push.
+        let emailed = null;
+        if (wantsEmail(template)) {
+            let to = String(guest?.email || client?.email || '').trim().toLowerCase();
+            if (!EMAIL_RE.test(to) && guest?.id) to = (await guestEmails([{ id: guest.id }])).values().next().value || '';
+            emailed = EMAIL_RE.test(to) ? await emailGuest(template, to, variables) : false;
+        }
+
         // Dispatch In-App Notifications
         if (channels.includes('in_app')) {
             for (const recipientId of recipientClientIds) {
@@ -329,6 +337,7 @@ const triggerWelcomeInvitation = async ({
             template: { id: template.id, name: template.name },
             title: renderedTitle,
             recipients: Array.from(recipientClientIds),
+            emailed,
         };
     } catch (err) {
         logger.error?.('[NotificationTrigger] Unexpected error in triggerWelcomeInvitation:', err.message);
@@ -485,12 +494,66 @@ const checkUsageCrossing = (clientId, kind, usedBefore, added, limit, extra = {}
 const checkStorageCrossing = (clientId, usedBefore, added, limitBytes) =>
     checkUsageCrossing(clientId, 'storage', usedBefore, added, limitBytes);
 
+/* ── Guest email (Jamal, 2026-12-09: "guest template … send guest if present") ──
+ * A guest template with Email ticked and a subject + body is also emailed to
+ * the guest, at the address on their participant row (or the organizer's
+ * Guests-list row for the same person). */
+const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+const wantsEmail = (t) => Array.isArray(t.channels) && t.channels.includes('email') && t.email_subject && t.email_body;
+
+/** participant rows / objects -> Map(participantId -> email), filling gaps from `guests`. */
+const guestEmails = async (list) => {
+    const out = new Map();
+    const need = [];
+    for (const g of list) {
+        const e = String(g.email || '').trim().toLowerCase();
+        if (EMAIL_RE.test(e)) out.set(g, e);
+        else need.push(g);
+    }
+    const ids = need.filter((g) => g.id).map((g) => g.id);
+    if (ids.length) {
+        const rows = await EventParticipant.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'email', 'guest_id'], paranoid: false });
+        const { Guest } = require('../models');
+        const guestIds = rows.filter((r) => r.guest_id && !EMAIL_RE.test(r.email || '')).map((r) => r.guest_id);
+        const guests = guestIds.length ? await Guest.findAll({ where: { id: { [Op.in]: guestIds } }, attributes: ['id', 'email'], paranoid: false }) : [];
+        const gEmail = new Map(guests.map((x) => [x.id, x.email]));
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        for (const g of need) {
+            const r = byId.get(g.id);
+            const e = String((r && (EMAIL_RE.test(r.email || '') ? r.email : gEmail.get(r.guest_id))) || '').trim().toLowerCase();
+            if (EMAIL_RE.test(e)) out.set(g, e);
+        }
+    }
+    return out;
+};
+
+/** Sends the template's email to one guest. Never throws; true when sent. */
+const emailGuest = async (template, to, vars) => {
+    try {
+        const templates = require('./notificationTemplate.service');
+        const emailSender = require('./emailSender.service');
+        const mail = require('./notificationEmail.service');
+        const all = { ...mail.defaultValues(), ...(template.email_reply_to ? { support_email: template.email_reply_to } : {}), ...vars };
+        await emailSender.sendDirect({
+            to,
+            subject: templates.fillValues(template.email_subject, all, { blank: true }),
+            body: templates.buildEmailHtml(template, all, { blank: true }),
+            fromName: template.email_sender_name, fromAddress: template.email_sender_email, replyTo: template.email_reply_to,
+        });
+        return true;
+    } catch (err) {
+        logger.warn?.(`[NotificationTrigger] guest email to ${to} failed: ${err.message}`);
+        return false;
+    }
+};
+
 /**
  * Guest-side transactional template (RSVP confirmed, event updated / cancelled,
  * reminder, contact chat reply): sent to each guest's app account on the channels
- * ticked on the template (in_app, push) — "push ticked = pushed, like Email"
+ * ticked on the template (in_app, push, email) — "push ticked = pushed, like Email"
  * (Jamal, 2026-12-09). Obeys the organizer's per-event on/off switch.
- * Only guests who joined the app (participant_client_id) can be reached.
+ * In-app / push reach guests who joined the app (participant_client_id);
+ * email reaches any guest with an address.
  *
  *   guests: EventParticipant rows / plain objects, or omit for every joined guest.
  *   values: extra {{variables}} on top of the event + guest ones.
@@ -508,17 +571,20 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
     if (!(await isTemplateEnabledForEvent(event.id, template.id))) return { status: 'skipped', reason: 'turned off for this event' };
 
     const channels = Array.isArray(template.channels) ? template.channels : [];
-    if (!channels.includes('in_app') && !channels.includes('push')) return { status: 'skipped', reason: 'no app channel ticked' };
+    const email = wantsEmail(template);
+    if (!channels.includes('in_app') && !channels.includes('push') && !email) return { status: 'skipped', reason: 'no channel ticked' };
 
     let list = guests;
     if (!list) {
         list = await EventParticipant.findAll({
             where: { event_id: event.id, participant_client_id: { [Op.ne]: null } },
-            attributes: ['id', 'name', 'participant_client_id'],
+            attributes: ['id', 'name', 'email', 'guest_id', 'participant_client_id'],
         });
     }
-    list = list.filter((g) => g && g.participant_client_id);
-    if (!list.length) return { status: 'skipped', reason: 'no guest with the app' };
+    // App channels need the app account; email only needs an address.
+    list = list.filter((g) => g && (g.participant_client_id || email));
+    if (!list.length) return { status: 'skipped', reason: 'no guest to reach' };
+    const emails = email ? await guestEmails(list) : new Map();
 
     const base = {
         event_name: event.name || '',
@@ -540,13 +606,20 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
         })
         : [];
 
-    let inApp = 0; let pushed = 0; let pushTried = 0;
+    let inApp = 0; let pushed = 0; let pushTried = 0; let mailed = 0; let mailTried = 0;
     const done = new Set();
+    const mailedTo = new Set();
     for (const g of list) {
-        const cid = Number(g.participant_client_id);
-        if (done.has(cid)) continue;
-        done.add(cid);
         const vars = { ...base, guest_name: g.name || 'Guest' };
+        const to = emails.get(g);
+        if (to && !mailedTo.has(to)) {
+            mailedTo.add(to);
+            mailTried += 1;
+            if (await emailGuest(template, to, vars)) mailed += 1;
+        }
+        const cid = Number(g.participant_client_id);
+        if (!cid || done.has(cid)) continue;
+        done.add(cid);
         const title = renderPlaceholders(template.title, vars);
         const body = renderPlaceholders(template.content, vars);
         if (channels.includes('in_app')) {
@@ -570,8 +643,8 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
             }
         }
     }
-    const result = { status: 'sent', template_id: template.id, guests: done.size, in_app: inApp, push: `${pushed}/${pushTried} devices` };
-    logger.info?.(`[NotificationTrigger] ${triggerKey} template #${template.id} event ${event.id}: guests ${done.size}; in-app ${inApp}; push ${result.push}`);
+    const result = { status: 'sent', template_id: template.id, guests: done.size, in_app: inApp, push: `${pushed}/${pushTried} devices`, email: email ? `${mailed}/${mailTried}` : 'not ticked' };
+    logger.info?.(`[NotificationTrigger] ${triggerKey} template #${template.id} event ${event.id}: guests ${done.size}; in-app ${inApp}; push ${result.push}; email ${result.email}`);
     return result;
 };
 
