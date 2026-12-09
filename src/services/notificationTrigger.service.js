@@ -192,7 +192,8 @@ const triggerWelcomeInvitation = async ({
             guest_name: guestName,
             event_name: event.name || 'Our Event',
             event_date: formatDate(event.start_date),
-            event_time: event.start_time || '',
+            // TIME column comes back as "10:00:00"; guests read "10:00".
+            event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
             venue_name: venue,
             event_link: `eventinvit.app/e/${event.id}`,
         };
