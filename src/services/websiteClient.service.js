@@ -549,6 +549,26 @@ const getStats = async (companyId = undefined) => {
 // See the note on `verifyLoginOtp`.
 
 /** Finds the ONE active client a number belongs to, within a tenant. */
+/** The organizer's Guests-list row for this mobile on an upcoming event, invitation sent; or null. */
+const invitedGuestFor = async (digits) => {
+    const last10 = String(digits || '').slice(-10);
+    if (last10.length < 7) return null;
+    const { Guest } = require('../models');
+    const rows = await Guest.findAll({
+        where: {
+            event_id: { [Op.ne]: null },
+            invited_at: { [Op.ne]: null },
+            [Op.and]: [Sequelize.literal(`RIGHT(REGEXP_REPLACE(IFNULL(\`Guest\`.\`mobile\`, ''), '[^0-9]', ''), 10) = ${WebsiteClient.sequelize.escape(last10)}`)],
+        },
+        attributes: ['id', 'name', 'dial_code', 'event_id'],
+        order: [['id', 'DESC']],
+        limit: 20,
+    });
+    if (!rows.length) return null;
+    const live = await Event.count({ where: { id: { [Op.in]: rows.map((r) => r.event_id) }, status: 'upcoming' } });
+    return live ? { name: rows[0].name, dial_code: rows[0].dial_code, photo: null } : null;
+};
+
 const findClientByMobile = async (mobile, vendorId, { allowParticipant = true } = {}) => {
     const digits = digitsOnly(mobile);
     if (digits.length < 7 || digits.length > 15) {
@@ -594,10 +614,15 @@ const findClientByMobile = async (mobile, vendorId, { allowParticipant = true } 
 
     if (!client && allowParticipant) {
         // If not found in website_clients, check if the person was registered as a participant under an event
-        const participant = await EventParticipant.findOne({
+        let participant = await EventParticipant.findOne({
             where: { mobile: { [Op.in]: candidates } },
             order: [['id', 'DESC']],
         });
+
+        // Invited by an organizer but never scanned (Jamal, 2026-12-09): a
+        // mobile on an upcoming event's Guests list with the invitation sent
+        // may sign in too; My Events then joins them to that event.
+        if (!participant) participant = await invitedGuestFor(digits);
 
         if (participant) {
             const nationalMobile = digits.length > 10 ? digits.slice(-10) : digits;
