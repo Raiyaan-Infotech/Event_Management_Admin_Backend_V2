@@ -8,12 +8,74 @@ const mediaService = require('./media.service');
 const pushSender = require('./pushSender.service');
 const feed = require('./clientNotification.service');
 const pushAudience = require('./clientPushAudience.service');
-// The same merge-field renderer as the portal's Messages ({guest_name}, {event_name}, … ; {x} or {{x}}).
-const { render } = require('./clientMessage.service');
 
 const { Op } = Sequelize;
 
-/** {host_name}: the organizer's account name, else the event's first host. */
+/*
+  Push variables (Jamal, 2026-12-09): ONLY data the portal really holds for a guest and an event —
+  a guest has one full name (no first / last name, no table number in the portal), so those are not
+  offered. Served to the Create page from here, so it can never offer one this file does not fill.
+*/
+const PUSH_FIELDS = [
+    { token: 'guest_name', label: 'Guest name', example: 'Arjun Sharma' },
+    { token: 'rsvp_status', label: 'RSVP status', example: 'Attending' },
+    { token: 'event_name', label: 'Event name', example: 'Arjun weds Priya' },
+    { token: 'hosts', label: 'Hosts', example: 'Arjun & Priya' },
+    { token: 'event_date', label: 'Event date', example: '12 Dec 2026' },
+    { token: 'event_time', label: 'Event time', example: '10:00 AM' },
+    { token: 'end_date', label: 'End date', example: '13 Dec 2026' },
+    { token: 'end_time', label: 'End time', example: '09:00 PM' },
+    { token: 'venue_name', label: 'Venue', example: 'The Grand Palace' },
+    { token: 'venue_address', label: 'Venue address', example: '12 MG Road' },
+    { token: 'city', label: 'City', example: 'Chennai' },
+    { token: 'map_link', label: 'Map link', example: 'https://maps.google.com/…' },
+    { token: 'contact_number', label: 'Contact number', example: '+91 98765 43210' },
+    { token: 'organizer_name', label: 'Organizer name', example: 'Rohan Mehta' },
+];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/* From the parts — `new Date('2026-12-12')` is UTC and shows the day before for anyone west of it. */
+const fmtDate = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ''));
+    return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : '';
+};
+const fmtTime = (v) => {
+    const m = /^(\d{2}):(\d{2})/.exec(String(v || ''));
+    if (!m) return '';
+    const h = Number(m[1]);
+    return `${String(h % 12 || 12).padStart(2, '0')}:${m[2]} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+/* Same words as the portal's RSVP pages. */
+const RSVP_WORDS = { yes: 'Attending', no: 'Not Attending', maybe: 'Maybe', none: 'Awaiting Reply' };
+
+/**
+ * Fill {token} / {{token}} for one guest. An unknown token is left as typed: a visible mistake the
+ * organizer notices, rather than a sentence with a silent hole in it.
+ */
+const render = (text, { guest, event, hostName }) => {
+    if (!text) return '';
+    const values = {
+        guest_name: guest?.name || '',
+        rsvp_status: RSVP_WORDS[guest?.response_type] || RSVP_WORDS.none,
+        event_name: event?.name || '',
+        hosts: [event?.host_one, event?.host_two].map((h) => (h || '').trim()).filter(Boolean).join(' & '),
+        event_date: fmtDate(event?.start_date),
+        event_time: fmtTime(event?.start_time),
+        end_date: fmtDate(event?.end_date || event?.start_date),
+        end_time: fmtTime(event?.end_time),
+        venue_name: event?.venue_name || '',
+        venue_address: event?.venue_address || '',
+        city: event?.venue_landmark || '',
+        map_link: event?.venue_map_link || '',
+        contact_number: event?.contact_phone || '',
+        organizer_name: hostName || '',
+    };
+    return String(text).replace(/\{\{?\s*([a-z_]+)\s*\}?\}/gi, (whole, token) => {
+        const key = token.toLowerCase();
+        return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : whole;
+    });
+};
+
+/** {organizer_name}: the organizer's account name, else the event's first host. */
 const hostNameOf = async (event) => {
     if (!event?.website_client_id) return event?.host_one || '';
     const owner = await WebsiteClient.findByPk(event.website_client_id, { attributes: ['name'] });
@@ -75,9 +137,10 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
 /** "(GMT +05:30) India Standard Time" / "Hawaii (GMT-10:00)". */
 const GMT_OFFSET = /GMT\s*([+-])\s*(\d{1,2}):(\d{2})/i;
 
-// The merge-field columns ride along: render() fills {guest_name}, {event_name}, {event_date} … per guest.
-const EVENT_ATTRS = ['id', 'name', 'company_id', 'website_client_id', 'start_date', 'start_time', 'venue_name', 'venue_address', 'host_one'];
-const PARTICIPANT_ATTRS = ['id', 'name', 'first_name', 'last_name', 'table_number', 'photo', 'relationship', 'rsvp_side', 'participant_client_id'];
+// The variable columns ride along: render() fills {guest_name}, {event_date}, {venue_name} … per guest.
+const EVENT_ATTRS = ['id', 'name', 'company_id', 'website_client_id', 'start_date', 'start_time', 'end_date', 'end_time',
+    'venue_name', 'venue_address', 'venue_landmark', 'venue_map_link', 'host_one', 'host_two', 'contact_phone'];
+const PARTICIPANT_ATTRS = ['id', 'name', 'photo', 'relationship', 'rsvp_side', 'response_type', 'participant_client_id'];
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -555,42 +618,102 @@ const retry = async (clientId, id) => {
     }
 };
 
-/** The organizer's own app devices — Send Test's "My registered device". */
-const testDevices = async (clientId) => {
-    const rows = await ClientDeviceToken.findAll({
-        where: { website_client_id: clientId, is_active: true },
-        attributes: ['id', 'platform', 'device_name', 'last_seen_at'],
-        order: [['last_seen_at', 'DESC']],
-    });
+/**
+ * Who Send Test can reach (Jamal, 2026-12-09). The app is for GUESTS — an organizer on the web
+ * portal usually has no app on day one — so the recipients are:
+ *   guests  — this event's guests who joined the app (e.g. the organizer added as a guest, family);
+ *   devices — the organizer's own app devices, if they have any.
+ */
+const testDevices = async (clientId, eventId) => {
+    const event = await resolveEvent(clientId, eventId);
+    const [mine, joined] = await Promise.all([
+        ClientDeviceToken.findAll({
+            where: { website_client_id: clientId, is_active: true },
+            attributes: ['id', 'platform', 'device_name', 'last_seen_at'],
+            order: [['last_seen_at', 'DESC']],
+        }),
+        EventParticipant.findAll({
+            where: { event_id: event.id, participant_client_id: { [Op.ne]: null } },
+            attributes: ['id', 'name', 'relationship', 'participant_client_id'],
+            order: [['name', 'ASC']],
+        }),
+    ]);
+    const tokens = joined.length
+        ? await ClientDeviceToken.findAll({
+            where: { website_client_id: { [Op.in]: [...new Set(joined.map((p) => Number(p.participant_client_id)))] }, is_active: true },
+            attributes: ['website_client_id', 'last_seen_at'],
+        })
+        : [];
+    const seen = new Map();
+    for (const t of tokens) {
+        const k = Number(t.website_client_id);
+        const was = seen.get(k) || { count: 0, last: null };
+        was.count += 1;
+        if (!was.last || new Date(t.last_seen_at) > new Date(was.last)) was.last = t.last_seen_at;
+        seen.set(k, was);
+    }
+    const guests = [];
+    const once = new Set();
+    for (const p of joined) {
+        const k = Number(p.participant_client_id);
+        if (!seen.has(k) || once.has(k)) continue;
+        once.add(k);
+        guests.push({
+            participant_id: p.id, name: p.name, relationship: p.relationship || null,
+            is_me: k === Number(clientId), devices: seen.get(k).count, last_seen_at: seen.get(k).last || null,
+        });
+    }
     return {
-        devices: rows.map((d) => ({
+        devices: mine.map((d) => ({
             id: d.id, platform: d.platform, device_name: d.device_name || null, last_seen_at: d.last_seen_at || null,
         })),
+        guests,
     };
 };
 
 /**
- * Send Test: the push goes ONLY to the organizer's own device(s) — no guest gets it, nothing is
- * saved. `device_id` = one device; none = every device of the account.
+ * Send Test: ONE recipient, nothing saved, nobody else gets it.
+ *   participant_id — a guest of THIS event who has the app; filled with that guest's own details.
+ *   otherwise      — the organizer's own devices (`device_id` = one of them).
  */
 const sendTest = async (clientId, eventId, body = {}) => {
     const event = await resolveEvent(clientId, eventId);
     const title = String(body.title ?? '').trim();
     if (!title) throw ApiError.badRequest('Please enter a notification title.');
     const message = String(body.message ?? '').trim();
-    const where = { website_client_id: clientId, is_active: true };
-    if (Number(body.device_id)) where.id = Number(body.device_id);
-    const tokens = await ClientDeviceToken.findAll({ where, attributes: ['id', 'website_client_id', 'token'] });
-    if (!tokens.length) {
-        throw ApiError.badRequest('No registered device. Sign in to the EventInvit app on your phone with this account, then try again.');
+    const hostName = await hostNameOf(event);
+
+    let tokens;
+    let guest;
+    if (Number(body.participant_id)) {
+        guest = await EventParticipant.findOne({
+            where: { id: Number(body.participant_id), event_id: event.id },
+            attributes: PARTICIPANT_ATTRS,
+        });
+        if (!guest) throw ApiError.notFound('That guest is not on this event.');
+        if (!guest.participant_client_id) {
+            throw ApiError.badRequest(`${guest.name} has not joined the EventInvit app yet, so a test cannot reach them.`);
+        }
+        tokens = await ClientDeviceToken.findAll({
+            where: { website_client_id: guest.participant_client_id, is_active: true },
+            attributes: ['id', 'website_client_id', 'token'],
+        });
+        if (!tokens.length) throw ApiError.badRequest(`${guest.name} has no phone signed in to the EventInvit app right now.`);
+    } else {
+        const where = { website_client_id: clientId, is_active: true };
+        if (Number(body.device_id)) where.id = Number(body.device_id);
+        tokens = await ClientDeviceToken.findAll({ where, attributes: ['id', 'website_client_id', 'token'] });
+        if (!tokens.length) {
+            throw ApiError.badRequest('Choose a guest who has the EventInvit app. To test on your own phone, add yourself as a guest and join the event in the app.');
+        }
+        // Their own guest row on this event if they have one, else just their name.
+        guest = await EventParticipant.findOne({
+            where: { event_id: event.id, participant_client_id: clientId }, attributes: PARTICIPANT_ATTRS,
+        }) || { name: (await WebsiteClient.findByPk(clientId, { attributes: ['name'] }))?.name || 'Guest' };
     }
+
     const image = String(body.image_url ?? '').trim();
-    // Variables filled as the organizer would see them: their own name stands in for the guest.
-    const [hostName, me] = await Promise.all([
-        hostNameOf(event),
-        WebsiteClient.findByPk(clientId, { attributes: ['name'] }),
-    ]);
-    const ctx = { guest: { name: me?.name || 'Guest' }, event, hostName };
+    const ctx = { guest, event, hostName };
     const results = await pushSender.sendToTokens(tokens, {
         title: render(title, ctx).slice(0, TITLE_MAX),
         body: render(message, ctx).slice(0, MESSAGE_MAX),
@@ -602,7 +725,7 @@ const sendTest = async (clientId, eventId, body = {}) => {
     if (!delivered) {
         throw ApiError.badRequest(`The test could not be delivered: ${results[0]?.reason || 'no device accepted it'}.`);
     }
-    return { devices: tokens.length, delivered };
+    return { devices: tokens.length, delivered, recipient: guest?.name || null };
 };
 
 /**
@@ -710,6 +833,8 @@ module.exports = {
     audienceOptions,
     uploadImage,
     sendDue,
+    PUSH_FIELDS,
+    render,
     // Exported for the tests — the time zone arithmetic is the part worth locking.
     instantOf,
     wallClock,

@@ -174,8 +174,6 @@ function render(text, { guest, event, hostName }) {
         first_name: guest?.first_name || (guest?.name || '').split(' ')[0] || '',
         last_name: guest?.last_name || (guest?.name || '').split(' ').slice(1).join(' ') || '',
         full_name: guest?.name || '',
-        // Alias typed in the portal's Push Notifications (Jamal, 2026-12-09): same as full_name.
-        guest_name: guest?.name || '',
         table_number: guest?.table_number || '',
         event_name: event?.name || '',
         event_date: fmtDate(event?.start_date),

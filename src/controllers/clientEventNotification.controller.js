@@ -69,7 +69,7 @@ const retry = asyncHandler(async (req, res) => {
 });
 
 const testDevices = asyncHandler(async (req, res) => {
-    const result = await service.testDevices(req.websiteClient.id);
+    const result = await service.testDevices(req.websiteClient.id, req.params.id);
     return ApiResponse.success(res, result, 'Devices loaded.');
 });
 

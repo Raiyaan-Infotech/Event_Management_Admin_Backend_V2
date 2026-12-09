@@ -22,7 +22,7 @@ const { Op } = Sequelize;
 const RESPONSES = ['yes', 'no', 'maybe', 'none'];
 const NAME_MAX = 120;
 const DESCRIPTION_MAX = 500;
-const PARTICIPANT_ATTRS = ['id', 'name', 'first_name', 'last_name', 'table_number', 'photo', 'response_type', 'participant_client_id'];
+const PARTICIPANT_ATTRS = ['id', 'name', 'photo', 'response_type', 'participant_client_id'];
 
 const listOf = (raw) => {
     let list = raw;
