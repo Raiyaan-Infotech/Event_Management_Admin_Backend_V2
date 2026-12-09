@@ -24,7 +24,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** The client portal address used for {{login_link}} and other portal links. */
 const portalUrl = () =>
-    String(process.env.CLIENT_PORTAL_URL || process.env.CLIENT_URL || 'https://eventmanagementclientv2.vercel.app')
+    String(process.env.CLIENT_PORTAL_URL || process.env.CLIENT_URL || 'https://client.eventinvit.in')
         .trim()
         .replace(/\/+$/, '');
 
