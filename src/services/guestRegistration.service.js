@@ -492,7 +492,8 @@ const RESPONSE_TO_STATUS = {
  * `submitMyRsvp`. Only the host can clear it (portal: RSVP -> reset), after
  * which the guest may answer again.
  */
-const join = async (client, payload = {}, { event: givenEvent = null } = {}) => {
+const join = async (client, payload = {}, opts = {}) => {
+    const givenEvent = opts.event || null;
     // `givenEvent`: the waiting list replaying a join (its QR may have been
     // reissued since, so it is stored by id, not by token).
     const event = givenEvent ?? await eventFromToken(payload.token);
@@ -640,7 +641,7 @@ const join = async (client, payload = {}, { event: givenEvent = null } = {}) => 
                 company_id: event.company_id ?? DEFAULT_COMPANY_ID,
                 dial_code: client.dial_code || '+91',
                 mobile: clientDigits.length > 10 ? clientDigits.slice(-10) : clientDigits,
-                invite_source: 'qr',
+                invite_source: opts.source || 'qr',
                 invited_at: new Date(),
             }, { transaction });
         });
@@ -712,7 +713,60 @@ const participantWhereForClient = async (clientId, eventId = null, viewer = null
  * Distinct from the events they OWN, which is `events.website_client_id`. A
  * host who also scanned somebody else's invitation legitimately appears in both.
  */
+/**
+ * Invited by the organizer = in My Events without scanning (Jamal, 2026-12-09).
+ * The organizer put this mobile on an event's Guests list and sent the
+ * invitation, but this account never scanned the QR, so there is no
+ * participant row and the event was missing from the app. Such a guest is
+ * joined here through the same `join` as a scan (block, capacity and Welcome
+ * rules all apply), with no RSVP answer — they answer it in the app.
+ * Drafts and cancelled events are left out. Never fails My Events.
+ */
+const joinInvitedEvents = async (clientId, viewer) => {
+    try {
+        const client = viewer && Number(viewer.id) === Number(clientId) && viewer.mobile
+            ? viewer
+            : await WebsiteClient.findByPk(clientId);
+        const digits = digitsOnly(client?.mobile).slice(-10);
+        if (!client || digits.length < 7) return 0;
+        const last10 = sequelize.literal(`RIGHT(REGEXP_REPLACE(IFNULL(\`Guest\`.\`mobile\`, ''), '[^0-9]', ''), 10) = ${sequelize.escape(digits)}`);
+        const invited = await Guest.findAll({
+            where: { event_id: { [Op.ne]: null }, invited_at: { [Op.ne]: null }, [Op.and]: [last10] },
+            attributes: ['id', 'event_id', 'invite_channels'],
+        });
+        if (!invited.length) return 0;
+        const eventIds = [...new Set(invited.map((g) => g.event_id))];
+        const [have, events] = await Promise.all([
+            EventParticipant.findAll({
+                where: { event_id: { [Op.in]: eventIds }, [Op.or]: [{ participant_client_id: clientId }, { mobile: { [Op.in]: [digits, digitsOnly(client.mobile)] } }] },
+                attributes: ['event_id'],
+                paranoid: false,
+            }),
+            Event.findAll({ where: { id: { [Op.in]: eventIds }, status: 'upcoming' } }),
+        ]);
+        const skip = new Set(have.map((r) => r.event_id));
+        let joined = 0;
+        for (const event of events) {
+            if (skip.has(event.id)) continue;
+            const g = invited.find((x) => x.event_id === event.id);
+            const ch = Array.isArray(g?.invite_channels) ? g.invite_channels[0] : null;
+            try {
+                const r = await join(client, {}, { event, source: ['whatsapp', 'email', 'sms'].includes(ch) ? ch : 'manual' });
+                if (!r.waiting) joined += 1;
+            } catch (err) {
+                // Full / blocked: they can still scan the QR and see the reason.
+                logger.info?.(`[guestRegistration.myEvents] invited guest ${clientId} not auto-joined to event ${event.id}: ${err.message}`);
+            }
+        }
+        return joined;
+    } catch (err) {
+        logger.error?.('[guestRegistration.myEvents] invited-guest check failed:', err.message);
+        return 0;
+    }
+};
+
 const myEvents = async (clientId, viewer = null) => {
+    await joinInvitedEvents(clientId, viewer);
     const where = await participantWhereForClient(clientId, null, viewer);
     const rows = await EventParticipant.findAll({
         where,
