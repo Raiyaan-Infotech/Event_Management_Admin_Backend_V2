@@ -520,7 +520,7 @@ const join = async (client, payload = {}, opts = {}) => {
     // already a guest of this event, or a re-scan, goes straight in.
     if (!alreadyJoined && !existing?.guest_id) {
         const isGuest = await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id);
-        if (!isGuest && await waitlist.guestsFull(event.website_client_id)) {
+        if (!isGuest && await waitlist.guestsFull(event.website_client_id, event.id)) {
             const position = await waitlist.enqueue(event, client, payload);
             return { event: publicEvent(event), guest: null, created: false, waiting: true, position };
         }

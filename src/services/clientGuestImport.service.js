@@ -412,13 +412,15 @@ const commitImport = async (clientId, companyId, { content, defaultEventId = nul
         // Plan limit, all-or-nothing: the phone book's TOTAL (§569). An import
         // that would take it over the cap is refused whole rather than silently
         // cut short. Before this, a CSV was the way round the limit.
-        const maxGuests = await guestService.guestLimitFor({ website_client_id: clientId }, transaction);
+        // Per event (2026-12-09): the import's event, its plan and its guests.
+        const usage = result.event_id ? await guestService.eventGuestUsage(clientId, result.event_id, transaction) : null;
+        const maxGuests = usage ? usage.limit : await guestService.guestLimitFor({ website_client_id: clientId }, transaction);
         if (maxGuests !== null) {
-            const used = await Guest.count({ where: { website_client_id: clientId }, transaction });
+            const used = usage ? usage.used : await Guest.count({ where: { website_client_id: clientId }, transaction });
             if (used + rows.length > maxGuests) {
                 const left = Math.max(0, maxGuests - used);
                 throw ApiError.badRequest(
-                    `Your plan allows ${maxGuests} guests in total and you already have ${used}. `
+                    `Your plan allows ${maxGuests} guests ${usage ? 'for this event' : 'in total'} and you already have ${used}. `
                     + `This file adds ${rows.length}, but only ${left} more can be added. Please upgrade your plan or import fewer guests.`
                 );
             }

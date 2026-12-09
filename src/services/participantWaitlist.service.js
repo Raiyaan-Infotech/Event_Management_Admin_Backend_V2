@@ -23,8 +23,9 @@ const guests = require('./clientGuest.service');
 const logger = require('../utils/logger');
 
 /** Is the host's guest list full (no room for one more)? */
-const guestsFull = async (hostId) => {
-    const cap = await guests.getGuestCapacity(hostId);
+// Per event (2026-12-09): that event's plan and guests; no event = the old account-wide check.
+const guestsFull = async (hostId, eventId = null) => {
+    const cap = await guests.getGuestCapacity(hostId, eventId);
     return Boolean(cap.full);
 };
 
@@ -147,7 +148,7 @@ const processHost = async (hostId) => {
     });
     let admitted = 0;
     for (const row of rows) {
-        if (await guestsFull(hostId)) break;
+        if (await guestsFull(hostId, row.event_id)) continue;
         const [event, client] = await Promise.all([
             Event.findByPk(row.event_id),
             WebsiteClient.findByPk(row.participant_client_id),

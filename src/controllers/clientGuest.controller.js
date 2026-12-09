@@ -44,7 +44,7 @@ const stats = asyncHandler(async (req, res) => {
 
 /** Per-event guest limit + count, so Add Guest can refuse before the form opens. */
 const capacity = asyncHandler(async (req, res) => {
-    const data = await guestService.getGuestCapacity(req.websiteClient.id);
+    const data = await guestService.getGuestCapacity(req.websiteClient.id, req.query.event_id || null);
     return ApiResponse.success(res, data, 'Guest capacity retrieved');
 });
 

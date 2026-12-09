@@ -381,34 +381,68 @@ const countHostGuests = (hostId, transaction) =>
     Guest.count({ where: { website_client_id: hostId }, transaction });
 
 /**
+ * PER EVENT (Jamal, 2026-12-09: "make that per event count"). Each event is
+ * booked with its own plan, so its guest limit is THAT plan's Max Guests and
+ * only THAT event's guests count — before, a new empty event showed 7/50
+ * because every guest on the account was counted. The event's plan is the one
+ * copied from its booking (`events.subscription_plan_id`); an older event
+ * without one falls back to the account's plan.
+ */
+const eventGuestUsage = async (hostId, eventId, transaction) => {
+    const { Event: EventModel, SubscriptionPlan } = require('../models');
+    const event = await EventModel.findOne({
+        where: { id: Number(eventId) || 0, website_client_id: hostId },
+        attributes: ['id', 'subscription_plan_id'],
+        transaction,
+    });
+    if (!event) return null;
+    let limit;
+    const plan = event.subscription_plan_id
+        ? await SubscriptionPlan.findByPk(event.subscription_plan_id, { attributes: ['id', 'max_guests_per_event'], transaction })
+        : null;
+    if (plan) {
+        const n = Number(plan.max_guests_per_event);
+        limit = Number.isInteger(n) && n > 0 ? n : null;
+    } else {
+        limit = await guestLimitFor({ website_client_id: hostId }, transaction);
+    }
+    const used = await Guest.count({ where: { website_client_id: hostId, event_id: event.id }, transaction });
+    return { limit, used };
+};
+
+/**
  * Refuse when adding `adding` guests would take the account past its plan's
  * guest limit. Pass a transaction to lock the host row: without it two quick
  * saves both read "9 of 10" and both insert.
  */
-const assertGuestCapacity = async (hostId, adding = 1, { transaction, message } = {}) => {
+const assertGuestCapacity = async (hostId, adding = 1, { transaction, message, eventId = null } = {}) => {
     if (transaction) {
         await WebsiteClient.findByPk(hostId, {
             attributes: ['id'], transaction, lock: transaction.LOCK.UPDATE,
         });
     }
-    const maxGuests = await guestLimitFor({ website_client_id: hostId }, transaction);
+    // With an event: that event's plan and that event's guests (see eventGuestUsage).
+    const usage = eventId ? await eventGuestUsage(hostId, eventId, transaction) : null;
+    const maxGuests = usage ? usage.limit : await guestLimitFor({ website_client_id: hostId }, transaction);
     if (maxGuests === null) return;
 
-    const used = await countHostGuests(hostId, transaction);
+    const used = usage ? usage.used : await countHostGuests(hostId, transaction);
+    const scope = usage ? 'for this event' : 'in total';
     if (used + adding > maxGuests) {
         const left = Math.max(0, maxGuests - used);
         throw ApiError.badRequest(
             message ?? (left === 0
-                ? `Your plan allows ${maxGuests} guest${maxGuests === 1 ? '' : 's'} in total and you have reached that limit. Please upgrade your plan to add more guests.`
-                : `Your plan allows ${maxGuests} guests in total and you can add only ${left} more. Please add fewer guests or upgrade your plan.`)
+                ? `Your plan allows ${maxGuests} guest${maxGuests === 1 ? '' : 's'} ${scope} and you have reached that limit. Please upgrade your plan to add more guests.`
+                : `Your plan allows ${maxGuests} guests ${scope} and you can add only ${left} more. Please add fewer guests or upgrade your plan.`)
         );
     }
 };
 
 /** For the Add Guest gate — the guest twin of `events_used` on event-options. */
-const getGuestCapacity = async (clientId) => {
+const getGuestCapacity = async (clientId, eventId = null) => {
     // Read-only, no transaction — the limit and the count go out together.
-    const [limit, used] = await Promise.all([
+    const usage = eventId ? await eventGuestUsage(clientId, eventId) : null;
+    const [limit, used] = usage ? [usage.limit, usage.used] : await Promise.all([
         guestLimitFor({ website_client_id: clientId }),
         countHostGuests(clientId),
     ]);
@@ -431,7 +465,7 @@ const createGuest = async (clientId, companyId, body) => {
     const guest = await sequelize.transaction(async (transaction) => {
         // Optional until the client portal sends it too (2026-10-28).
         const eventId = await ownEventId(clientId, body?.event_id, transaction);
-        await assertGuestCapacity(clientId, 1, { transaction });
+        await assertGuestCapacity(clientId, 1, { transaction, eventId });
         const clash = await findByMobile(clientId, data.mobile, { transaction, eventId });
         if (clash) {
             throw ApiError.conflict(eventId
@@ -658,7 +692,7 @@ const ensureEventGuest = async (hostId, eventId, person, { transaction, companyI
     const found = await findByMobile(hostId, person.mobile, { transaction, eventId });
     if (found) return found;
 
-    await assertGuestCapacity(hostId, 1, { transaction, message });
+    await assertGuestCapacity(hostId, 1, { transaction, message, eventId });
 
     const group = await GuestGroup.findOne({
         where: { website_client_id: hostId, is_default: 1 },
@@ -710,5 +744,6 @@ module.exports = {
     assertGuestCapacity,
     guestLimitFor,
     getGuestCapacity,
+    eventGuestUsage,
     guestForMobile,
 };
