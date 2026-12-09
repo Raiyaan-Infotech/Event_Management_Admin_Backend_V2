@@ -61,20 +61,19 @@ const USAGE_LEVELS = [
 ];
 
 /** Formats a date string nicely for human notification reading. */
+// "15 Dec 2026" — the same date style as the invitation (Jamal, 2026-12-09).
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const formatDate = (dateVal) => {
     if (!dateVal) return '';
-    try {
-        const d = new Date(dateVal);
-        if (isNaN(d.getTime())) return String(dateVal);
-        return d.toLocaleDateString('en-US', {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-        });
-    } catch {
-        return String(dateVal);
-    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateVal instanceof Date ? dateVal.toISOString() : String(dateVal));
+    return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : String(dateVal);
+};
+// "18:00:00" -> "06:00 PM"
+const formatTime = (t) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ''));
+    if (!m) return '';
+    const h = Number(m[1]);
+    return `${String(h % 12 || 12).padStart(2, '0')}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
 };
 
 /** Substitutes {{key}} placeholders in template text. */
@@ -499,10 +498,12 @@ const guestEventValues = (event) => {
     return {
         event_name: event.name || '',
         event_date: formatDate(event.start_date),
-        event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
+        event_time: formatTime(event.start_time),
         venue_name: event.venue_name || event.venue_address || '',
         map_link: event.venue_map_link || '',
-        organizer: event.organizer || hosts || 'the organizer',
+        // The hosts ("Arun & Divya") are who invited the guest; the organizer
+        // field is often the planner / contact person.
+        organizer: hosts || event.organizer || 'the organizer',
         event_link: link,
         rsvp_link: link,
         app_link: link,
