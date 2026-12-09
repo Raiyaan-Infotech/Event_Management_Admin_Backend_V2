@@ -8,8 +8,17 @@ const mediaService = require('./media.service');
 const pushSender = require('./pushSender.service');
 const feed = require('./clientNotification.service');
 const pushAudience = require('./clientPushAudience.service');
+// The same merge-field renderer as the portal's Messages ({guest_name}, {event_name}, … ; {x} or {{x}}).
+const { render } = require('./clientMessage.service');
 
 const { Op } = Sequelize;
+
+/** {host_name}: the organizer's account name, else the event's first host. */
+const hostNameOf = async (event) => {
+    if (!event?.website_client_id) return event?.host_one || '';
+    const owner = await WebsiteClient.findByPk(event.website_client_id, { attributes: ['name'] });
+    return owner?.name || event.host_one || '';
+};
 
 /**
  * The organizer's notifications from the mobile app (Home → Send
@@ -66,8 +75,9 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
 /** "(GMT +05:30) India Standard Time" / "Hawaii (GMT-10:00)". */
 const GMT_OFFSET = /GMT\s*([+-])\s*(\d{1,2}):(\d{2})/i;
 
-const EVENT_ATTRS = ['id', 'name', 'company_id', 'website_client_id'];
-const PARTICIPANT_ATTRS = ['id', 'name', 'photo', 'relationship', 'rsvp_side', 'participant_client_id'];
+// The merge-field columns ride along: render() fills {guest_name}, {event_name}, {event_date} … per guest.
+const EVENT_ATTRS = ['id', 'name', 'company_id', 'website_client_id', 'start_date', 'start_time', 'venue_name', 'venue_address', 'host_one'];
+const PARTICIPANT_ATTRS = ['id', 'name', 'first_name', 'last_name', 'table_number', 'photo', 'relationship', 'rsvp_side', 'participant_client_id'];
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -285,20 +295,41 @@ const deliver = async (notification, event) => {
         })
         : [];
 
-    const results = tokens.length
-        ? await pushSender.sendToTokens(tokens, {
-            title: notification.title,
-            body: notification.message || '',
-            // FCM fetches the image itself, so only a full URL is of any use.
-            imageUrl: /^https?:\/\//i.test(notification.image_url || '') ? notification.image_url : null,
-            deepLink: `eventinvit://event/${event.id}`,
-            data: {
-                type: 'event_notification',
-                event_notification_id: notification.id,
-                event_id: event.id,
-            },
-        })
-        : [];
+    /*
+      Merge fields are filled PER GUEST (Jamal, 2026-12-09: "Hello {{guest_name}}" reached the
+      phone as typed). One app account = its first participant row on the list. Guests whose
+      text comes out identical share one send, so a message without variables is one batch.
+    */
+    const hostName = await hostNameOf(event);
+    const guestOf = new Map();
+    for (const p of participants) {
+        const key = Number(p.participant_client_id);
+        if (key && !guestOf.has(key)) guestOf.set(key, p);
+    }
+    const textFor = (clientId) => {
+        const ctx = { guest: guestOf.get(clientId) || null, event, hostName };
+        return { title: render(notification.title, ctx), body: render(notification.message || '', ctx) };
+    };
+    const groups = new Map();
+    for (const t of tokens) {
+        const text = textFor(Number(t.website_client_id));
+        const key = `${text.title}\u0000${text.body}`;
+        if (!groups.has(key)) groups.set(key, { ...text, tokens: [] });
+        groups.get(key).tokens.push(t);
+    }
+
+    const results = (await Promise.all([...groups.values()].map((g) => pushSender.sendToTokens(g.tokens, {
+        title: g.title,
+        body: g.body,
+        // FCM fetches the image itself, so only a full URL is of any use.
+        imageUrl: /^https?:\/\//i.test(notification.image_url || '') ? notification.image_url : null,
+        deepLink: `eventinvit://event/${event.id}`,
+        data: {
+            type: 'event_notification',
+            event_notification_id: notification.id,
+            event_id: event.id,
+        },
+    })))).flat();
 
     /* client id -> did any of their devices accept it, and if not, why. */
     const byToken = new Map(results.map((r) => [r.deviceTokenId, r]));
@@ -351,8 +382,8 @@ const deliver = async (notification, event) => {
     await feed.notifyMany(accounts.map((clientId) => ({
         clientId,
         type: 'event_notification',
-        title: notification.title,
-        body: notification.message || null,
+        title: textFor(clientId).title,
+        body: textFor(clientId).body || null,
         eventId: event.id,
         companyId: event.company_id ?? null,
         link: `eventinvit://event/${event.id}`,
@@ -554,9 +585,15 @@ const sendTest = async (clientId, eventId, body = {}) => {
         throw ApiError.badRequest('No registered device. Sign in to the EventInvit app on your phone with this account, then try again.');
     }
     const image = String(body.image_url ?? '').trim();
+    // Variables filled as the organizer would see them: their own name stands in for the guest.
+    const [hostName, me] = await Promise.all([
+        hostNameOf(event),
+        WebsiteClient.findByPk(clientId, { attributes: ['name'] }),
+    ]);
+    const ctx = { guest: { name: me?.name || 'Guest' }, event, hostName };
     const results = await pushSender.sendToTokens(tokens, {
-        title: title.slice(0, TITLE_MAX),
-        body: message.slice(0, MESSAGE_MAX),
+        title: render(title, ctx).slice(0, TITLE_MAX),
+        body: render(message, ctx).slice(0, MESSAGE_MAX),
         imageUrl: /^https?:\/\//i.test(image) ? image : null,
         deepLink: `eventinvit://event/${event.id}`,
         data: { type: 'event_notification_test', event_id: event.id },
