@@ -1692,7 +1692,9 @@ const updateEvent = async (clientId, eventId, body) => {
         guestTrigger.notifyGuests('event_cancelled', { eventId: event.id });
     } else if (event.status !== 'draft' && event.status !== 'cancelled'
         && GUEST_FIELDS.some((f, i) => String(event[f] ?? '') !== guestBefore[i])) {
-        guestTrigger.notifyGuests('event_updated', { eventId: event.id });
+        const LABEL = { start_date: 'Date', start_time: 'Time', end_date: 'End date', end_time: 'End time', venue_name: 'Venue', venue_address: 'Venue address' };
+        const changed = GUEST_FIELDS.filter((f, i) => String(event[f] ?? '') !== guestBefore[i]).map((f) => LABEL[f]);
+        guestTrigger.notifyGuests('event_updated', { eventId: event.id, values: { changes: [...new Set(changed)].join(', ') } });
     }
 
     return getEventById(clientId, eventId);

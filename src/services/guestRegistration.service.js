@@ -1182,7 +1182,10 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
         require('./notificationTrigger.service').notifyGuests('rsvp_confirmation', {
             eventId: event.id,
             guests: [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }],
-            values: { rsvp_status: guest.response_type === 'yes' ? 'Attending' : 'Maybe' },
+            values: {
+                rsvp_status: guest.response_type === 'yes' ? 'Attending' : 'Maybe',
+                guest_count: String(Number(guest.party_size) || 1),
+            },
         });
     }
 

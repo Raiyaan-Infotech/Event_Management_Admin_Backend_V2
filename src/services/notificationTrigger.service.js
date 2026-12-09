@@ -157,13 +157,7 @@ const triggerWelcomeInvitation = async ({
         // 1. Resolve event details
         let event = providedEvent;
         if (!event) {
-            event = await Event.findByPk(targetEventId, {
-                attributes: [
-                    'id', 'name', 'start_date', 'start_time', 'venue_name',
-                    'venue_address', 'website_client_id', 'company_id',
-                    'event_category_id',
-                ],
-            });
+            event = await Event.findByPk(targetEventId, { attributes: GUEST_EVENT_ATTRS });
         }
         if (!event) {
             return { triggered: false, reason: 'event_not_found' };
@@ -189,13 +183,10 @@ const triggerWelcomeInvitation = async ({
         const guestName = guest?.name || client?.name || 'Guest';
         const venue = event.venue_name || event.venue_address || 'Event Venue';
         const variables = {
+            ...guestEventValues(event),
             guest_name: guestName,
             event_name: event.name || 'Our Event',
-            event_date: formatDate(event.start_date),
-            // TIME column comes back as "10:00:00"; guests read "10:00".
-            event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
             venue_name: venue,
-            event_link: `eventinvit.app/e/${event.id}`,
         };
 
         const renderedTitle = renderPlaceholders(template.title, variables);
@@ -494,6 +485,30 @@ const checkUsageCrossing = (clientId, kind, usedBefore, added, limit, extra = {}
 const checkStorageCrossing = (clientId, usedBefore, added, limitBytes) =>
     checkUsageCrossing(clientId, 'storage', usedBefore, added, limitBytes);
 
+
+/**
+ * Values every guest template can use. The links open the guest's invitation
+ * page on the portal (the old `eventinvit.app/e/<id>` never existed).
+ */
+const GUEST_EVENT_ATTRS = ['id', 'name', 'start_date', 'start_time', 'venue_name', 'venue_address', 'venue_map_link',
+    'host_one', 'host_two', 'organizer', 'qr_token', 'website_client_id', 'company_id', 'event_category_id'];
+const guestEventValues = (event) => {
+    const portal = require('./notificationEmail.service').portalUrl();
+    const link = event.qr_token ? `${portal}/e/${event.qr_token}` : portal;
+    const hosts = [event.host_one, event.host_two].filter(Boolean).join(' & ');
+    return {
+        event_name: event.name || '',
+        event_date: formatDate(event.start_date),
+        event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
+        venue_name: event.venue_name || event.venue_address || '',
+        map_link: event.venue_map_link || '',
+        organizer: event.organizer || hosts || 'the organizer',
+        event_link: link,
+        rsvp_link: link,
+        app_link: link,
+    };
+};
+
 /* ── Guest email (Jamal, 2026-12-09: "guest template … send guest if present") ──
  * A guest template with Email ticked and a subject + body is also emailed to
  * the guest, at the address on their participant row (or the organizer's
@@ -559,11 +574,7 @@ const emailGuest = async (template, to, vars) => {
  *   values: extra {{variables}} on top of the event + guest ones.
  */
 const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null } = {}) => {
-    const event = await Event.findByPk(ev?.id || eventId, {
-        attributes: ['id', 'name', 'start_date', 'start_time', 'venue_name', 'venue_address',
-            'website_client_id', 'company_id', 'event_category_id'],
-        paranoid: false,
-    });
+    const event = await Event.findByPk(ev?.id || eventId, { attributes: GUEST_EVENT_ATTRS, paranoid: false });
     if (!event) return { status: 'skipped', reason: 'event not found' };
 
     const template = await findApplicableTemplate(triggerKey, event);
@@ -586,14 +597,7 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
     if (!list.length) return { status: 'skipped', reason: 'no guest to reach' };
     const emails = email ? await guestEmails(list) : new Map();
 
-    const base = {
-        event_name: event.name || '',
-        event_date: formatDate(event.start_date),
-        event_time: event.start_time ? String(event.start_time).slice(0, 5) : '',
-        venue_name: event.venue_name || event.venue_address || '',
-        event_link: `eventinvit.app/e/${event.id}`,
-        ...values,
-    };
+    const base = { ...guestEventValues(event), ...values };
     const deepLink = link || template.action_url || `/dashboard/events/${event.id}`;
     const companyId = event.company_id ?? template.company_id ?? 1;
     const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
