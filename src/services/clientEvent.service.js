@@ -911,6 +911,7 @@ const presentOne = async (event, { platform = 'website', isOwner = true } = {}) 
         // card it was opened from cannot disagree about what the invitation
         // looks like.
         attachDesign([presented], presented.company_id ?? null),
+        attachHomeTemplate(presented),
         guestStatsFor(presented.id).then((stats) => { presented.stats = stats; }),
         contactResponsibilities(presented).then((items) => {
             presented.contact_responsibilities = items.map((r) => r.name);
@@ -1101,6 +1102,39 @@ const TEMPLATE_DESIGN_ATTRS = [
     // `components` / `component_order` override them when set.
     'components', 'component_order',
 ];
+
+/**
+ * The event's mobile app home screen design (`home_screen_template_id`, picked
+ * in the portal wizard Step 1): the template picture and its colour palette
+ * `[{ key: 'primary' | 'secondary' | 'accent' | 'background' | 'text', hex }]`.
+ * The app draws the event home page from it — the same layout as the portal's
+ * Mobile Home Preview. Null when none is picked or the template is switched
+ * off / deleted; the app then keeps its standard home page.
+ */
+const attachHomeTemplate = async (row) => {
+    row.home_template = null;
+    const id = Number(row.home_screen_template_id);
+    if (!id) return row;
+    const t = await HomeScreenTemplate.findOne({
+        where: { id, is_active: 1 },
+        attributes: ['id', 'name', 'image_url', 'colors'],
+        raw: true,
+    });
+    if (!t) return row;
+    let colors = t.colors;
+    if (typeof colors === 'string') {
+        try { colors = JSON.parse(colors); } catch { colors = []; }
+    }
+    row.home_template = {
+        id: t.id,
+        name: t.name,
+        image_url: t.image_url,
+        colors: Array.isArray(colors)
+            ? colors.filter((c) => c && c.key && c.hex).map((c) => ({ key: c.key, hex: c.hex }))
+            : [],
+    };
+    return row;
+};
 
 const attachDesign = async (rows, companyId) => {
     const codes = [...new Set(rows.map((r) => r.theme_id).filter(Boolean))];
