@@ -154,6 +154,19 @@ const assertThemeCode = async (code, exceptId = null) => {
 };
 
 /** One default per event category: switching one on switches the others off. */
+/**
+ * A category's DEFAULT theme is what new events get — it must stay active
+ * (Jamal, 2026-12-11). To retire it, make another theme the default first.
+ * [row] is the theme as it would be saved.
+ */
+const assertDefaultStaysActive = (row) => {
+    if (Number(row.is_default) === 1 && Number(row.is_active) === 0) {
+        throw ApiError.badRequest(
+            'The default theme cannot be deactivated. Set another theme as default for this category first.',
+        );
+    }
+};
+
 const clearOtherDefaults = async (row) => {
     if (!row || Number(row.is_default) !== 1 || !row.event_category_id) return;
     await HomeScreenTemplate.update(
@@ -259,6 +272,7 @@ const create = async (data, userId = null, companyId = undefined) => {
     if (p.color_count === undefined) p.color_count = sentColors ? Math.min(MAX_COLORS, Math.max(MIN_COLORS, data.colors.length)) : 4;
     p.colors = sentColors ? toColors(data.colors, p.color_count) : [];
     assertComplete(p);
+    assertDefaultStaysActive({ is_active: 1, ...p });
     await assertThemeCode(p.theme_code);
     await assertRefs(p);
     const created = await baseService.create(HomeScreenTemplate, MODEL_NAME, p, userId, companyId);
@@ -285,6 +299,7 @@ const update = async (id, data, userId = null, companyId = undefined) => {
     // A status-only change (toggle / approval activation) skips the full check.
     const onlyStatus = Object.keys(p).every((k) => k === 'is_active');
     if (!onlyStatus) assertComplete({ ...shape(row), ...p });
+    assertDefaultStaysActive({ ...shape(row), ...p });
     await assertRefs(p);
     await baseService.update(HomeScreenTemplate, MODEL_NAME, id, p, userId, companyId);
     await clearOtherDefaults({ ...shape(row), ...p, id: row.id });
@@ -292,6 +307,8 @@ const update = async (id, data, userId = null, companyId = undefined) => {
 };
 
 const updateStatus = async (id, isActive, userId = null, companyId = undefined) => {
+    const row = await getById(id, companyId);
+    assertDefaultStaysActive({ ...row, is_active: toBit(isActive, 1) });
     await baseService.update(HomeScreenTemplate, MODEL_NAME, id, { is_active: toBit(isActive, 1) }, userId, companyId);
     return getById(id, companyId);
 };
@@ -300,6 +317,7 @@ const updateStatus = async (id, isActive, userId = null, companyId = undefined) 
 const setDefault = async (id, userId = null, companyId = undefined) => {
     const row = await getById(id, companyId);
     if (!row.event_category_id) throw ApiError.badRequest('Pick an event category for this theme first.');
+    if (Number(row.is_active) === 0) throw ApiError.badRequest('Activate this theme before setting it as default.');
     await HomeScreenTemplate.update({ is_default: 1, updated_by: userId }, { where: { id: row.id } });
     await clearOtherDefaults({ ...row, is_default: 1 });
     return getById(id, companyId);
