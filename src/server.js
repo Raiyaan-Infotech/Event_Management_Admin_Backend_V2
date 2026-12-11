@@ -14,6 +14,9 @@ async function startServer() {
     console.log('Database connection established successfully.');
     // MSG91 sending settings (admin page first, .env second) - warm the cache.
     require('./services/msg91Settings.service').refresh().catch(() => {});
+    // Home Screen Themes columns (2026-12-11). Awaited: the model reads them on every query.
+    await require('./database/ensureHomeThemes').ensureHomeThemes().catch((e) =>
+      console.error('Home theme schema check failed:', e.message));
 
 
     const server = http.createServer(app);

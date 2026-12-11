@@ -1,4 +1,4 @@
-const { Sequelize, User, HomeScreenTemplate, EventCategory, HomeScreenCategory, sequelize } = require('../models');
+const { Sequelize, User, HomeScreenTemplate, EventCategory, HomeScreenCategory, Event, WebsiteClient, sequelize } = require('../models');
 const baseService = require('./base.service');
 const ApiError = require('../utils/apiError');
 
@@ -25,7 +25,13 @@ const COLOR_ROLES = [
 const MIN_COLORS = 2;
 const MAX_COLORS = 5;
 
+const { Op } = Sequelize;
+
+/** Theme ID: "THM-" + at least 3 digits. The app codes each theme by it. */
+const THEME_CODE = /^THM-\d{3,6}$/;
+
 const WRITABLE_FIELDS = [
+    'theme_code', 'is_default', 'show_to_organizer',
     'name', 'description', 'event_category_id', 'home_screen_category_id',
     'image_url', 'image_name', 'image_size', 'color_count', 'colors',
     'notes', 'is_active', 'sort_order',
@@ -106,6 +112,9 @@ const pickWritable = (data = {}) => {
         }
         p.color_count = n;
     }
+    if (p.theme_code !== undefined) p.theme_code = String(p.theme_code ?? '').trim().toUpperCase() || null;
+    if (p.is_default !== undefined) p.is_default = toBit(p.is_default, 0) === 1 ? 1 : 0;
+    if (p.show_to_organizer !== undefined) p.show_to_organizer = toBit(p.show_to_organizer, 1) === 1 ? 1 : 0;
     if (p.is_active !== undefined) p.is_active = toBit(p.is_active, 1);
     if (p.sort_order !== undefined) {
         const n = parseInt(p.sort_order, 10);
@@ -125,15 +134,44 @@ const assertRefs = async (p) => {
     }
 };
 
-/** The required-field check shared by create and update (on the merged row). */
+/** The required-field check shared by create and update (on the merged row) — the Create Theme form's starred fields. */
 const assertComplete = (row) => {
     const missing = [];
-    if (!row.name) missing.push('Template Name');
-    if (!row.description) missing.push('Description');
+    if (!row.theme_code) missing.push('Theme ID');
+    if (!row.name) missing.push('Theme Name');
     if (!row.event_category_id) missing.push('Event Category');
-    if (!row.home_screen_category_id) missing.push('Template Style');
-    if (!row.image_url) missing.push('Home Screen Image');
+    if (!row.image_url) missing.push('Theme Screenshot');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
+};
+
+/** Theme ID shape + unique (deleted themes keep theirs, so an old id is never reused). */
+const assertThemeCode = async (code, exceptId = null) => {
+    if (!THEME_CODE.test(code || '')) throw ApiError.badRequest('Theme ID must look like THM-001.');
+    const where = { theme_code: code };
+    if (exceptId) where.id = { [Op.ne]: exceptId };
+    const taken = await HomeScreenTemplate.findOne({ where, attributes: ['id'], paranoid: false });
+    if (taken) throw ApiError.badRequest(`Theme ID ${code} is already used by another theme.`);
+};
+
+/** One default per event category: switching one on switches the others off. */
+const clearOtherDefaults = async (row) => {
+    if (!row || Number(row.is_default) !== 1 || !row.event_category_id) return;
+    await HomeScreenTemplate.update(
+        { is_default: 0 },
+        { where: { event_category_id: row.event_category_id, id: { [Op.ne]: row.id }, is_default: 1 } },
+    );
+};
+
+/** { [templateId]: number of live events using it } in one grouped query. */
+const assignedCounts = async (ids) => {
+    if (!ids.length) return {};
+    const rows = await Event.findAll({
+        where: { home_screen_template_id: { [Op.in]: ids } },
+        attributes: ['home_screen_template_id', [sequelize.fn('COUNT', sequelize.col('id')), 'n']],
+        group: ['home_screen_template_id'],
+        raw: true,
+    });
+    return Object.fromEntries(rows.map((r) => [Number(r.home_screen_template_id), Number(r.n) || 0]));
 };
 
 const shape = (row) => {
@@ -157,32 +195,44 @@ const getAll = async (query = {}, companyId = undefined) => {
 
     const { status, ...rest } = { sort_by: 'created_at', sort_order: 'DESC', ...query };
     const result = await baseService.getAll(HomeScreenTemplate, MODEL_NAME, rest, {
-        searchFields: ['name', 'description'],
-        sortableFields: ['sort_order', 'name', 'created_at', 'updated_at'],
+        searchFields: ['name', 'description', 'theme_code'],
+        sortableFields: ['sort_order', 'name', 'theme_code', 'created_at', 'updated_at'],
         companyId,
         moduleSlug: MODULE_SLUG,
         include: INCLUDE,
         where,
     });
-    return { ...result, data: result.data.map(shape) };
+    const data = result.data.map(shape);
+    const counts = await assignedCounts(data.map((r) => r.id));
+    data.forEach((r) => { r.assigned_events = counts[r.id] || 0; });
+    return { ...result, data };
 };
 
-/** Total / Active / Inactive in one grouped query (prod is ~374 ms a round trip). */
+/** The list's count cards: Total / Active / Inactive / Default / Assigned to Events. */
 const getStats = async (companyId = undefined) => {
     const where = {};
     if (companyId !== undefined && companyId !== null) where.company_id = companyId;
-    const rows = await HomeScreenTemplate.findAll({
-        where,
-        attributes: ['is_active', [sequelize.fn('COUNT', sequelize.col('id')), 'count']],
-        group: ['is_active'],
-        raw: true,
-    });
-    const stats = { total: 0, active: 0, inactive: 0 };
+    const [rows, ids] = await Promise.all([
+        HomeScreenTemplate.findAll({
+            where,
+            attributes: ['is_active', 'is_default', [sequelize.fn('COUNT', sequelize.col('id')), 'count']],
+            group: ['is_active', 'is_default'],
+            raw: true,
+        }),
+        HomeScreenTemplate.findAll({ where, attributes: ['id'], raw: true }),
+    ]);
+    const stats = { total: 0, active: 0, inactive: 0, default: 0, assigned_events: 0 };
     for (const r of rows) {
         const n = Number(r.count) || 0;
         stats.total += n;
         if (Number(r.is_active) === 1) stats.active += n;
         else if (Number(r.is_active) === 0) stats.inactive += n;
+        if (Number(r.is_default) === 1) stats.default += n;
+    }
+    if (ids.length) {
+        stats.assigned_events = await Event.count({
+            where: { home_screen_template_id: { [Op.in]: ids.map((r) => r.id) } },
+        });
     }
     return stats;
 };
@@ -192,16 +242,27 @@ const getById = async (id, companyId = undefined) => {
         companyId,
         include: [...INCLUDE, ...AUDIT_INCLUDE],
     });
-    return shape(row);
+    const plain = shape(row);
+    const [assigned, organizers] = await Promise.all([
+        Event.count({ where: { home_screen_template_id: plain.id } }),
+        Event.count({ where: { home_screen_template_id: plain.id }, distinct: true, col: 'website_client_id' }),
+    ]);
+    plain.assigned_events = assigned;
+    plain.organizers = organizers;
+    return plain;
 };
 
 const create = async (data, userId = null, companyId = undefined) => {
     const p = pickWritable(data);
-    if (p.color_count === undefined) p.color_count = 4;
-    p.colors = toColors(data.colors, p.color_count);
+    // Colours are optional now (the Create Theme form has none); validated only when sent.
+    const sentColors = Array.isArray(data.colors) && data.colors.length > 0;
+    if (p.color_count === undefined) p.color_count = sentColors ? Math.min(MAX_COLORS, Math.max(MIN_COLORS, data.colors.length)) : 4;
+    p.colors = sentColors ? toColors(data.colors, p.color_count) : [];
     assertComplete(p);
+    await assertThemeCode(p.theme_code);
     await assertRefs(p);
     const created = await baseService.create(HomeScreenTemplate, MODEL_NAME, p, userId, companyId);
+    await clearOtherDefaults({ ...p, id: created.id });
     return getById(created.id, companyId);
 };
 
@@ -212,8 +273,12 @@ const update = async (id, data, userId = null, companyId = undefined) => {
         throw ApiError.notFound('Home screen template not found');
     }
     const p = pickWritable(data);
-    // Colours are re-validated whenever either the list or the count changes.
-    if (data.colors !== undefined || p.color_count !== undefined) {
+    // The Theme ID is fixed once created (events and the app refer to it) — except
+    // on an old row that has none yet.
+    if (row.theme_code) delete p.theme_code;
+    else if (p.theme_code) await assertThemeCode(p.theme_code, row.id);
+    // Colours are re-validated whenever either the list or the count changes (and only if any).
+    if ((Array.isArray(data.colors) && data.colors.length > 0) || (p.color_count !== undefined && shape(row).colors.length > 0)) {
         const count = p.color_count ?? row.color_count;
         p.colors = toColors(data.colors !== undefined ? data.colors : shape(row).colors, count);
     }
@@ -222,12 +287,79 @@ const update = async (id, data, userId = null, companyId = undefined) => {
     if (!onlyStatus) assertComplete({ ...shape(row), ...p });
     await assertRefs(p);
     await baseService.update(HomeScreenTemplate, MODEL_NAME, id, p, userId, companyId);
+    await clearOtherDefaults({ ...shape(row), ...p, id: row.id });
     return getById(id, companyId);
 };
 
 const updateStatus = async (id, isActive, userId = null, companyId = undefined) => {
     await baseService.update(HomeScreenTemplate, MODEL_NAME, id, { is_active: toBit(isActive, 1) }, userId, companyId);
     return getById(id, companyId);
+};
+
+/** Action menu → Set as Default: this theme becomes its category's default (others lose it). */
+const setDefault = async (id, userId = null, companyId = undefined) => {
+    const row = await getById(id, companyId);
+    if (!row.event_category_id) throw ApiError.badRequest('Pick an event category for this theme first.');
+    await HomeScreenTemplate.update({ is_default: 1, updated_by: userId }, { where: { id: row.id } });
+    await clearOtherDefaults({ ...row, is_default: 1 });
+    return getById(id, companyId);
+};
+
+const EVENT_STATUS_LABEL = { live: 'Active', upcoming: 'Upcoming', past: 'Completed', draft: 'Draft', cancelled: 'Cancelled' };
+
+/**
+ * Action menu → View Assigned Events: the events that use this theme, with the
+ * Active (live) / Upcoming / Completed (past) counts. Status is derived the same
+ * way as everywhere else (clientEvent deriveStatus), so it is filtered here.
+ * Filters: ?status=live|upcoming|past|draft|cancelled &organizer_id= &search= &page= &limit=
+ */
+const assignedEvents = async (id, query = {}, companyId = undefined) => {
+    const theme = await getById(id, companyId);
+    const { deriveStatus } = require('./clientEvent.service');
+    const rows = await Event.findAll({
+        where: { home_screen_template_id: theme.id },
+        attributes: [
+            'id', 'name', 'start_date', 'end_date', 'status', 'venue_name', 'venue_landmark',
+            'cover_image', 'website_client_id', 'created_at',
+        ],
+        include: [
+            { model: WebsiteClient, as: 'client', attributes: ['id', 'name'], required: false },
+            { model: EventCategory, as: 'category', attributes: ['id', 'name'], required: false },
+        ],
+        order: [['created_at', 'DESC']],
+    });
+    const all = rows.map((r) => {
+        const plain = r.toJSON();
+        const derived = deriveStatus(plain);
+        return { ...plain, derived_status: derived, status_label: EVENT_STATUS_LABEL[derived] || derived };
+    });
+
+    const stats = { assigned: all.length, live: 0, upcoming: 0, past: 0 };
+    all.forEach((e) => { if (stats[e.derived_status] !== undefined) stats[e.derived_status] += 1; });
+
+    const organizerMap = new Map();
+    all.forEach((e) => { if (e.client && !organizerMap.has(e.client.id)) organizerMap.set(e.client.id, e.client); });
+
+    const q = String(query.search || '').trim().toLowerCase();
+    const organizerId = toId(query.organizer_id);
+    const filtered = all.filter((e) =>
+        (!query.status || e.derived_status === query.status)
+        && (!organizerId || Number(e.website_client_id) === organizerId)
+        && (!q || String(e.name).toLowerCase().includes(q) || String(e.client?.name || '').toLowerCase().includes(q)));
+
+    const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 10));
+    const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
+    const page = Math.min(totalPages, Math.max(1, parseInt(query.page, 10) || 1));
+    return {
+        theme: {
+            id: theme.id, theme_code: theme.theme_code, name: theme.name, image_url: theme.image_url,
+            eventCategory: theme.eventCategory ?? null,
+        },
+        stats,
+        organizers: [...organizerMap.values()],
+        data: filtered.slice((page - 1) * limit, page * limit),
+        pagination: { page, limit, totalItems: filtered.length, totalPages },
+    };
 };
 
 /**
@@ -240,15 +372,16 @@ const updateStatus = async (id, isActive, userId = null, companyId = undefined) 
  * style with no template for this category is never shown as an empty chip.
  */
 const listForClient = async ({ eventCategoryId } = {}) => {
-    const where = { is_active: 1 };
+    // Hidden themes ("Show in Organizer Theme Selection" off) are not offered.
+    const where = { is_active: 1, show_to_organizer: 1 };
     const categoryId = toId(eventCategoryId);
     if (categoryId) where.event_category_id = categoryId;
 
     const rows = await HomeScreenTemplate.findAll({
         where,
         attributes: [
-            'id', 'name', 'description', 'event_category_id', 'home_screen_category_id',
-            'image_url', 'color_count', 'colors', 'sort_order', 'created_at',
+            'id', 'theme_code', 'name', 'description', 'event_category_id', 'home_screen_category_id',
+            'image_url', 'color_count', 'colors', 'is_default', 'sort_order', 'created_at',
         ],
         include: [
             { model: EventCategory, as: 'eventCategory', attributes: ['id', 'name'], required: false },
@@ -270,8 +403,20 @@ const listForClient = async ({ eventCategoryId } = {}) => {
     return { templates, styles };
 };
 
-const deleteById = async (id, userId = null, companyId = undefined) =>
-    baseService.remove(HomeScreenTemplate, MODEL_NAME, id, userId, companyId);
+/** A theme still used by events cannot be deleted (they would lose their home page design). */
+const assertNotInUse = async (id) => {
+    const n = await Event.count({ where: { home_screen_template_id: id } });
+    if (n > 0) {
+        throw ApiError.badRequest(
+            `This theme is used by ${n} event${n === 1 ? '' : 's'}. Move ${n === 1 ? 'it' : 'them'} to another theme, or deactivate this theme instead.`,
+        );
+    }
+};
+
+const deleteById = async (id, userId = null, companyId = undefined) => {
+    await assertNotInUse(id);
+    return baseService.remove(HomeScreenTemplate, MODEL_NAME, id, userId, companyId);
+};
 
 module.exports = {
     getAll,
@@ -281,6 +426,9 @@ module.exports = {
     update,
     updateStatus,
     deleteById,
+    assertNotInUse,
+    setDefault,
+    assignedEvents,
     listForClient,
     // Alias used by approval.service.js executeApprovedAction
     remove: deleteById,

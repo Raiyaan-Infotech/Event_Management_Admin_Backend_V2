@@ -175,7 +175,7 @@ const str = (value, max) => {
  * Throws ApiError.badRequest on the first problem, with a message written for
  * the person filling the form rather than for a log.
  */
-const normalise = async (clientId, body, { partial = false, bookingId = null } = {}) => {
+const normalise = async (clientId, body, { partial = false, bookingId = null, currentTemplateId = null } = {}) => {
     // The same call the wizard's dropdowns were populated from. Re-running it
     // here is what makes the check authoritative: if the plan changed between
     // the form loading and the submit, the submit is judged against the plan as
@@ -393,20 +393,23 @@ const normalise = async (clientId, body, { partial = false, bookingId = null } =
         data.theme_id = value;
     }
 
-    // Step 1 — the mobile app home screen design. Must be a real, active
-    // template; NULL / '' clears it.
+    // Step 1 — the mobile app home screen theme. Must be an active theme shown to
+    // organizers; NULL / '' clears it. The event's OWN current theme stays allowed
+    // after the admin deactivates or hides it (existing events keep their theme).
     if (has('home_screen_template_id')) {
         const raw = picked.home_screen_template_id;
         if (raw === null || raw === undefined || raw === '') {
             data.home_screen_template_id = null;
         } else {
             const id = Number(raw);
-            if (!Number.isInteger(id) || id <= 0) throw ApiError.badRequest('Invalid home screen template.');
-            const template = await HomeScreenTemplate.findOne({
-                where: { id, is_active: 1 },
-                attributes: ['id'],
-            });
-            if (!template) throw ApiError.badRequest('That home screen template is no longer available.');
+            if (!Number.isInteger(id) || id <= 0) throw ApiError.badRequest('Invalid home screen theme.');
+            if (id !== Number(currentTemplateId)) {
+                const template = await HomeScreenTemplate.findOne({
+                    where: { id, is_active: 1, show_to_organizer: 1 },
+                    attributes: ['id'],
+                });
+                if (!template) throw ApiError.badRequest('That home screen theme is no longer available.');
+            }
             data.home_screen_template_id = id;
         }
     }
@@ -552,6 +555,15 @@ const createEvent = async (clientId, body) => {
         : null;
 
     const { data, plan } = await normalise(clientId, body, { partial: false, bookingId: booking?.id ?? null });
+
+    // No theme picked: the category's default theme (Home Screen Themes → Set as Default).
+    if (!data.home_screen_template_id && data.event_category_id) {
+        const fallback = await HomeScreenTemplate.findOne({
+            where: { event_category_id: data.event_category_id, is_default: 1, is_active: 1 },
+            attributes: ['id'],
+        });
+        if (fallback) data.home_screen_template_id = fallback.id;
+    }
 
     if (booking && String(data.start_date) !== String(booking.start_date)) {
         throw ApiError.badRequest(`This booking is for ${booking.start_date}. Please keep the booked event date.`);
@@ -911,6 +923,7 @@ const presentOne = async (event, { platform = 'website', isOwner = true } = {}) 
         // card it was opened from cannot disagree about what the invitation
         // looks like.
         attachDesign([presented], presented.company_id ?? null),
+        attachHomeThemeCode(presented),
         guestStatsFor(presented.id).then((stats) => { presented.stats = stats; }),
         contactResponsibilities(presented).then((items) => {
             presented.contact_responsibilities = items.map((r) => r.name);
@@ -1101,6 +1114,20 @@ const TEMPLATE_DESIGN_ATTRS = [
     // `components` / `component_order` override them when set.
     'components', 'component_order',
 ];
+
+/**
+ * The event's home screen Theme ID (`home_theme_code`, e.g. "THM-002") — the mobile
+ * app codes each theme's design and picks it by this id. A deactivated theme still
+ * applies to the events already using it. Null when none is picked.
+ */
+const attachHomeThemeCode = async (row) => {
+    row.home_theme_code = null;
+    const id = Number(row.home_screen_template_id);
+    if (!id) return row;
+    const t = await HomeScreenTemplate.findOne({ where: { id }, attributes: ['theme_code'], raw: true });
+    row.home_theme_code = t?.theme_code ?? null;
+    return row;
+};
 
 const attachDesign = async (rows, companyId) => {
     const codes = [...new Set(rows.map((r) => r.theme_id).filter(Boolean))];
@@ -1651,7 +1678,7 @@ const updateEvent = async (clientId, eventId, body) => {
     const event = await Event.findOne({ where: { id: eventId, website_client_id: clientId } });
     if (!event) return null;
 
-    const { data } = await normalise(clientId, body, { partial: true });
+    const { data } = await normalise(clientId, body, { partial: true, currentTemplateId: event.home_screen_template_id });
 
     // Event Availability: re-checked only when the dates or the category actually change.
     const nextStart = data.start_date ?? event.start_date;

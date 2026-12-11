@@ -42,4 +42,21 @@ const deleteById = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, null, 'Template deleted successfully');
 });
 
-module.exports = { getAll, getStats, getById, create, update, updateStatus, deleteById };
+const setDefault = asyncHandler(async (req, res) => {
+    const homeScreenTemplate = await service.setDefault(req.params.id, req.user.id, req.companyId);
+    logger.logRequest(req, `Set home screen theme ${req.params.id} as default`);
+    return ApiResponse.success(res, { homeScreenTemplate }, 'Default theme updated successfully');
+});
+
+const assignedEvents = asyncHandler(async (req, res) => {
+    const result = await service.assignedEvents(req.params.id, req.query, req.companyId);
+    return ApiResponse.success(res, result);
+});
+
+/** Runs before the approval step, so a theme in use is refused at once (not queued for approval). */
+const assertDeletable = asyncHandler(async (req, res, next) => {
+    await service.assertNotInUse(req.params.id);
+    next();
+});
+
+module.exports = { getAll, getStats, getById, create, update, updateStatus, deleteById, setDefault, assignedEvents, assertDeletable };

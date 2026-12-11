@@ -9,13 +9,15 @@ const { checkApprovalRequired } = require('../middleware/approval');
 router.use(isAuthenticated);
 router.use(extractCompanyContext);
 
-// Filters: ?search= &event_category_id= &template_category_id= &status=active|inactive &page= &limit=
+// Admin → Mobile App → Home Screen Themes (2026-12-11).
+// Filters: ?search= (name, description, Theme ID) &event_category_id= &status=active|inactive &page= &limit=
 
 // Before `/:id`, or Express reads "stats" as an id.
 router.get('/stats', hasPermission('home_screen_templates.view'), controller.getStats);
 
 router.get('/', hasPermission('home_screen_templates.view'), controller.getAll);
 router.get('/:id', hasPermission('home_screen_templates.view'), controller.getById);
+router.get('/:id/events', hasPermission('home_screen_templates.view'), controller.assignedEvents);
 
 router.post('/',
     hasPermission('home_screen_templates.create'),
@@ -28,8 +30,10 @@ router.put('/:id',
     controller.update
 );
 router.patch('/:id/status', hasPermission('home_screen_templates.edit'), controller.updateStatus);
+router.patch('/:id/default', hasPermission('home_screen_templates.edit'), controller.setDefault);
 router.delete('/:id',
     hasPermission('home_screen_templates.delete'),
+    controller.assertDeletable,
     checkApprovalRequired('home_screen_templates', 'delete', 'home_screen_template'),
     controller.deleteById
 );

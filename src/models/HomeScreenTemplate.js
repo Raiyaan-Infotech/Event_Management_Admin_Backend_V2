@@ -14,7 +14,14 @@ const { DataTypes } = require('sequelize');
 module.exports = (sequelize) => {
     const HomeScreenTemplate = sequelize.define('HomeScreenTemplate', {
         id: { type: DataTypes.INTEGER.UNSIGNED, primaryKey: true, autoIncrement: true },
+        // Theme ID (Home Screen Themes, 2026-12-11): "THM-001". The mobile app
+        // codes each theme's design and picks it by this id.
+        theme_code: { type: DataTypes.STRING(20), allowNull: true },
         name: { type: DataTypes.STRING(150), allowNull: false },
+        // The theme new events of this category get when none is picked (one per category).
+        is_default: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 0 },
+        // Off = hidden from the client portal's theme picker.
+        show_to_organizer: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
         description: { type: DataTypes.STRING(300), allowNull: true },
         event_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         home_screen_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
