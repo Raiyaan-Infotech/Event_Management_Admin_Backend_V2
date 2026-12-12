@@ -193,3 +193,7 @@ local-*.json
 src/database/seeders/assets/
 
 scratch/
+
+# Test-run evidence (phone/portal screenshots, zips, PDFs) — large, and holds
+# real names, emails and phone numbers. Kept on disk, never in the repo.
+docs/test-reports/
