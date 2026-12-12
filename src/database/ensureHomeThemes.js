@@ -7,6 +7,8 @@
  *   theme_code         "THM-001" — the id the mobile app codes each theme by
  *   is_default         the theme new events of a category get when none is picked
  *   show_to_organizer  0 = hidden from the client portal's picker
+ *   screen_type        'single' | 'multi' (2026-12-12) — multi = one home screen per event day
+ *   day_images         multi only: [{ day, image_url, image_name, image_size }], Day 1..7
  *
  * Existing rows get THM-001, THM-002 ... in id order (soft-deleted rows count too), so
  * the first two (Classic Romance, Royal Celebration) match the app's themes 1 and 2.
@@ -18,6 +20,10 @@ const COLUMNS = [
     { name: 'theme_code', sql: 'ADD COLUMN `theme_code` VARCHAR(20) NULL AFTER `id`' },
     { name: 'is_default', sql: 'ADD COLUMN `is_default` TINYINT NOT NULL DEFAULT 0 AFTER `is_active`' },
     { name: 'show_to_organizer', sql: 'ADD COLUMN `show_to_organizer` TINYINT NOT NULL DEFAULT 1 AFTER `is_default`' },
+    // Theme type (Jamal, 2026-12-12): 'single' = one home screen for the whole event,
+    // 'multi' = one home screen per event day; `day_images` = the Day 1..7 screenshots.
+    { name: 'screen_type', sql: "ADD COLUMN `screen_type` VARCHAR(10) NOT NULL DEFAULT 'single' AFTER `show_to_organizer`" },
+    { name: 'day_images', sql: 'ADD COLUMN `day_images` JSON NULL AFTER `image_size`' },
 ];
 
 const ensureHomeThemes = async () => {

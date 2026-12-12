@@ -556,13 +556,21 @@ const createEvent = async (clientId, body) => {
 
     const { data, plan } = await normalise(clientId, body, { partial: false, bookingId: booking?.id ?? null });
 
-    // No theme picked: the category's default theme (Home Screen Themes → Set as Default).
+    // No theme picked: the category's default theme (Home Screen Themes → Set as Default),
+    // when it suits the event's days (a Multi Day default is skipped for a one-day event).
+    const homeThemes = require('./homeScreenTemplate.service');
     if (!data.home_screen_template_id && data.event_category_id) {
         const fallback = await HomeScreenTemplate.findOne({
             where: { event_category_id: data.event_category_id, is_default: 1, is_active: 1 },
-            attributes: ['id'],
+            attributes: ['id', 'screen_type', 'day_images'],
+            raw: true,
         });
-        if (fallback) data.home_screen_template_id = fallback.id;
+        if (fallback && !homeThemes.themeFitError(fallback, data.start_date, data.end_date)) {
+            data.home_screen_template_id = fallback.id;
+        }
+    } else if (data.home_screen_template_id) {
+        // Single Day / Multi Day (2026-12-12): a Multi Day theme needs a design for every event day.
+        await homeThemes.assertThemeFits(data.home_screen_template_id, data.start_date, data.end_date);
     }
 
     if (booking && String(data.start_date) !== String(booking.start_date)) {
@@ -1122,10 +1130,13 @@ const TEMPLATE_DESIGN_ATTRS = [
  */
 const attachHomeThemeCode = async (row) => {
     row.home_theme_code = null;
+    // 'single' | 'multi' (2026-12-12): multi = the app shows one home screen per event day.
+    row.home_screen_type = 'single';
     const id = Number(row.home_screen_template_id);
     if (!id) return row;
-    const t = await HomeScreenTemplate.findOne({ where: { id }, attributes: ['theme_code'], raw: true });
+    const t = await HomeScreenTemplate.findOne({ where: { id }, attributes: ['theme_code', 'screen_type'], raw: true });
     row.home_theme_code = t?.theme_code ?? null;
+    row.home_screen_type = t?.screen_type || 'single';
     return row;
 };
 
@@ -1679,6 +1690,13 @@ const updateEvent = async (clientId, eventId, body) => {
     if (!event) return null;
 
     const { data } = await normalise(clientId, body, { partial: true, currentTemplateId: event.home_screen_template_id });
+
+    // A newly picked home theme must suit the event's days (Single Day / Multi Day, 2026-12-12).
+    if (data.home_screen_template_id && Number(data.home_screen_template_id) !== Number(event.home_screen_template_id)) {
+        await require('./homeScreenTemplate.service').assertThemeFits(
+            data.home_screen_template_id, data.start_date ?? event.start_date, data.end_date ?? event.end_date,
+        );
+    }
 
     // Event Availability: re-checked only when the dates or the category actually change.
     const nextStart = data.start_date ?? event.start_date;

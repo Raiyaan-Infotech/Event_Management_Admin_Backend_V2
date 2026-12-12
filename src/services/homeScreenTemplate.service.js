@@ -30,8 +30,13 @@ const { Op } = Sequelize;
 /** Theme ID: "THM-" + at least 3 digits. The app codes each theme by it. */
 const THEME_CODE = /^THM-\d{3,6}$/;
 
+/** Theme types (2026-12-12). A multi theme has one screenshot per event day, Day 1..MAX_DAYS. */
+const SCREEN_TYPES = ['single', 'multi'];
+const MIN_DAYS = 2;
+const MAX_DAYS = 7;
+
 const WRITABLE_FIELDS = [
-    'theme_code', 'is_default', 'show_to_organizer',
+    'theme_code', 'is_default', 'show_to_organizer', 'screen_type', 'day_images',
     'name', 'description', 'event_category_id', 'home_screen_category_id',
     'image_url', 'image_name', 'image_size', 'color_count', 'colors',
     'notes', 'is_active', 'sort_order',
@@ -90,6 +95,68 @@ const toColors = (raw, count) => {
     });
 };
 
+/**
+ * Multi Day screenshots: a list of { day, image_url, image_name?, image_size? }.
+ * Empty slots are dropped; the days that remain must be 1, 2, 3... with no gap
+ * (a 4-day event needs Days 1–4), at most MAX_DAYS. Shape only — the count rule
+ * (at least MIN_DAYS for a multi theme) is in assertComplete.
+ */
+const toDayImages = (raw) => {
+    if (raw === null || raw === '') return null;
+    let list = raw;
+    if (typeof list === 'string') {
+        try { list = JSON.parse(list); } catch { throw ApiError.badRequest('Invalid day screenshots.'); }
+    }
+    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day screenshots.');
+    const days = list
+        .filter((d) => d && typeof d === 'object' && String(d.image_url || '').trim())
+        .map((d) => {
+            const day = parseInt(d.day, 10);
+            if (!Number.isInteger(day) || day < 1 || day > MAX_DAYS) {
+                throw ApiError.badRequest(`Day screenshots go from Day 1 to Day ${MAX_DAYS}.`);
+            }
+            const size = parseInt(d.image_size, 10);
+            return {
+                day,
+                image_url: String(d.image_url).trim().slice(0, 500),
+                image_name: d.image_name ? String(d.image_name).trim().slice(0, 255) : null,
+                image_size: Number.isNaN(size) || size < 0 ? null : size,
+            };
+        })
+        .sort((a, b) => a.day - b.day);
+    days.forEach((d, i) => {
+        if (d.day !== i + 1) throw ApiError.badRequest(`Please upload the Day ${i + 1} screenshot (days must follow on with no gap).`);
+    });
+    return days.length ? days : null;
+};
+
+/** The day screenshots stored on a row, as a list (JSON may come back as a string). */
+const dayList = (raw) => {
+    let v = raw;
+    if (typeof v === 'string') {
+        try { v = JSON.parse(v); } catch { v = null; }
+    }
+    return Array.isArray(v) ? v : [];
+};
+
+/**
+ * Normalise the type pair on the row being saved: a single theme keeps no day list;
+ * a multi theme's main screenshot (image_url, used by every list / card) is Day 1's.
+ */
+const applyType = (p, current = {}) => {
+    const type = p.screen_type ?? current.screen_type ?? 'single';
+    if (type === 'single') {
+        if (p.screen_type !== undefined || p.day_images !== undefined) p.day_images = null;
+        return;
+    }
+    const days = p.day_images !== undefined ? (p.day_images || []) : dayList(current.day_images);
+    if (days[0]) {
+        p.image_url = days[0].image_url;
+        p.image_name = days[0].image_name;
+        p.image_size = days[0].image_size;
+    }
+};
+
 const pickWritable = (data = {}) => {
     const p = WRITABLE_FIELDS.reduce((acc, key) => {
         if (data[key] !== undefined) acc[key] = data[key];
@@ -112,6 +179,12 @@ const pickWritable = (data = {}) => {
         }
         p.color_count = n;
     }
+    if (p.screen_type !== undefined) {
+        const t = String(p.screen_type ?? '').trim().toLowerCase();
+        if (!SCREEN_TYPES.includes(t)) throw ApiError.badRequest('Theme type must be Single Day or Multi Day.');
+        p.screen_type = t;
+    }
+    if (p.day_images !== undefined) p.day_images = toDayImages(p.day_images);
     if (p.theme_code !== undefined) p.theme_code = String(p.theme_code ?? '').trim().toUpperCase() || null;
     if (p.is_default !== undefined) p.is_default = toBit(p.is_default, 0) === 1 ? 1 : 0;
     if (p.show_to_organizer !== undefined) p.show_to_organizer = toBit(p.show_to_organizer, 1) === 1 ? 1 : 0;
@@ -140,7 +213,10 @@ const assertComplete = (row) => {
     if (!row.theme_code) missing.push('Theme ID');
     if (!row.name) missing.push('Theme Name');
     if (!row.event_category_id) missing.push('Event Category');
-    if (!row.image_url) missing.push('Theme Screenshot');
+    if ((row.screen_type || 'single') === 'multi') {
+        const n = dayList(row.day_images).length;
+        if (n < MIN_DAYS) missing.push(n === 0 ? 'Day 1 and Day 2 Screenshots' : 'Day 2 Screenshot');
+    } else if (!row.image_url) missing.push('Theme Screenshot');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
 };
 
@@ -194,6 +270,9 @@ const shape = (row) => {
         try { colors = JSON.parse(colors); } catch { colors = []; }
     }
     plain.colors = Array.isArray(colors) ? colors : [];
+    plain.screen_type = plain.screen_type || 'single';
+    plain.day_images = plain.screen_type === 'multi' ? dayList(plain.day_images) : [];
+    plain.day_count = plain.screen_type === 'multi' ? plain.day_images.length : 1;
     return plain;
 };
 
@@ -205,8 +284,9 @@ const getAll = async (query = {}, companyId = undefined) => {
     if (styleId) where.home_screen_category_id = styleId;
     if (query.status === 'active') where.is_active = 1;
     else if (query.status === 'inactive') where.is_active = 0;
+    if (SCREEN_TYPES.includes(query.screen_type)) where.screen_type = query.screen_type;
 
-    const { status, ...rest } = { sort_by: 'created_at', sort_order: 'DESC', ...query };
+    const { status, screen_type: _type, ...rest } = { sort_by: 'created_at', sort_order: 'DESC', ...query };
     const result = await baseService.getAll(HomeScreenTemplate, MODEL_NAME, rest, {
         searchFields: ['name', 'description', 'theme_code'],
         sortableFields: ['sort_order', 'name', 'theme_code', 'created_at', 'updated_at'],
@@ -271,6 +351,8 @@ const create = async (data, userId = null, companyId = undefined) => {
     const sentColors = Array.isArray(data.colors) && data.colors.length > 0;
     if (p.color_count === undefined) p.color_count = sentColors ? Math.min(MAX_COLORS, Math.max(MIN_COLORS, data.colors.length)) : 4;
     p.colors = sentColors ? toColors(data.colors, p.color_count) : [];
+    if (!p.screen_type) p.screen_type = 'single';
+    applyType(p);
     assertComplete(p);
     assertDefaultStaysActive({ is_active: 1, ...p });
     await assertThemeCode(p.theme_code);
@@ -296,8 +378,16 @@ const update = async (id, data, userId = null, companyId = undefined) => {
         const count = p.color_count ?? row.color_count;
         p.colors = toColors(data.colors !== undefined ? data.colors : shape(row).colors, count);
     }
+    // The type is fixed while events use the theme (their home screens are built for it).
+    if (p.screen_type !== undefined && p.screen_type !== (row.screen_type || 'single')) {
+        const used = await Event.count({ where: { home_screen_template_id: row.id } });
+        if (used > 0) {
+            throw ApiError.badRequest(`The theme type cannot be changed while ${used} event${used === 1 ? ' uses' : 's use'} this theme.`);
+        }
+    }
     // A status-only change (toggle / approval activation) skips the full check.
     const onlyStatus = Object.keys(p).every((k) => k === 'is_active');
+    if (!onlyStatus) applyType(p, row.toJSON());
     if (!onlyStatus) assertComplete({ ...shape(row), ...p });
     assertDefaultStaysActive({ ...shape(row), ...p });
     await assertRefs(p);
@@ -399,7 +489,7 @@ const listForClient = async ({ eventCategoryId } = {}) => {
         where,
         attributes: [
             'id', 'theme_code', 'name', 'description', 'event_category_id', 'home_screen_category_id',
-            'image_url', 'color_count', 'colors', 'is_default', 'sort_order', 'created_at',
+            'image_url', 'screen_type', 'day_images', 'color_count', 'colors', 'is_default', 'sort_order', 'created_at',
         ],
         include: [
             { model: EventCategory, as: 'eventCategory', attributes: ['id', 'name'], required: false },
@@ -419,6 +509,37 @@ const listForClient = async ({ eventCategoryId } = {}) => {
         .map(({ id, name, slug }) => ({ id, name, slug }));
 
     return { templates, styles };
+};
+
+/** Days an event runs, start to end inclusive (1 when either date is missing). */
+const eventDays = (start, end) => {
+    if (!start) return 1;
+    const a = Date.parse(`${String(start).slice(0, 10)}T00:00:00Z`);
+    const b = Date.parse(`${String(end || start).slice(0, 10)}T00:00:00Z`);
+    if (Number.isNaN(a) || Number.isNaN(b) || b < a) return 1;
+    return Math.round((b - a) / 86400000) + 1;
+};
+
+/**
+ * Can this theme be the home screen of an event on these dates? A single theme fits
+ * any event; a multi theme needs a multi-day event and a screenshot for every day of
+ * it (a 3-day event uses Days 1–3). Returns null when it fits, else the reason.
+ */
+const themeFitError = (theme, start, end) => {
+    if (!theme || (theme.screen_type || 'single') !== 'multi') return null;
+    const days = eventDays(start, end);
+    if (days < 2) return 'A Multi Day theme needs an event that runs on more than one day. Please choose a Single Day theme.';
+    const have = dayList(theme.day_images).length;
+    if (have < days) return `This theme has designs for ${have} days, but the event runs for ${days} days. Please choose another theme.`;
+    return null;
+};
+
+const assertThemeFits = async (templateId, start, end) => {
+    const id = Number(templateId);
+    if (!id) return;
+    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'screen_type', 'day_images'], raw: true });
+    const reason = themeFitError(theme, start, end);
+    if (reason) throw ApiError.badRequest(reason);
 };
 
 /** A theme still used by events cannot be deleted (they would lose their home page design). */
@@ -448,7 +569,11 @@ module.exports = {
     setDefault,
     assignedEvents,
     listForClient,
+    eventDays,
+    themeFitError,
+    assertThemeFits,
     // Alias used by approval.service.js executeApprovedAction
     remove: deleteById,
     COLOR_ROLES,
+    MAX_DAYS,
 };

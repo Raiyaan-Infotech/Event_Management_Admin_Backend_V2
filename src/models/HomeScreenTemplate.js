@@ -22,12 +22,18 @@ module.exports = (sequelize) => {
         is_default: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 0 },
         // Off = hidden from the client portal's theme picker.
         show_to_organizer: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
+        // Theme type (2026-12-12): 'single' = one home screen for the whole event,
+        // 'multi' = one per event day (multi-day events, up to 7 days).
+        screen_type: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'single' },
         description: { type: DataTypes.STRING(300), allowNull: true },
         event_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         home_screen_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         image_url: { type: DataTypes.STRING(500), allowNull: true },
         image_name: { type: DataTypes.STRING(255), allowNull: true },
         image_size: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+        // Multi only: [{ day: 1, image_url, image_name, image_size }, ...] Day 1..N (N 2–7,
+        // no gaps). image_url above is always Day 1's, so lists and cards need no change.
+        day_images: { type: DataTypes.JSON, allowNull: true },
         color_count: { type: DataTypes.TINYINT.UNSIGNED, allowNull: false, defaultValue: 4 },
         colors: { type: DataTypes.JSON, allowNull: true },
         notes: { type: DataTypes.STRING(200), allowNull: true },
