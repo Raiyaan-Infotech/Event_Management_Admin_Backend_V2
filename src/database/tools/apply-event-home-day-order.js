@@ -19,8 +19,8 @@
  *   node src/database/tools/apply-event-home-day-order.js --prod --apply
  *
  * Dry runs by default; `--prod` dry-runs too until `--apply` is added.
- * Re-running is a no-op once the column exists. Run it on production BEFORE
- * deploying the backend that reads the column.
+ * Re-running is a no-op once the column exists. The server also adds the column
+ * on start (src/database/ensureHomeThemes.js) — production has no public DB address.
  */
 
 require('dotenv').config();

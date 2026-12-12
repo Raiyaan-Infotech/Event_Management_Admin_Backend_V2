@@ -9,6 +9,7 @@
  *   show_to_organizer  0 = hidden from the client portal's picker
  *   screen_type        'single' | 'multi' (2026-12-12) — multi = one home screen per event day
  *   day_images         multi only: [{ day, image_url, image_name, image_size }], Day 1..7
+ *   events.home_day_order  (2026-12-12) the design day each event day uses, see below
  *
  * Existing rows get THM-001, THM-002 ... in id order (soft-deleted rows count too), so
  * the first two (Classic Romance, Royal Celebration) match the app's themes 1 and 2.
@@ -74,6 +75,23 @@ const ensureHomeThemes = async () => {
             added.push('uq theme_code');
         } catch (e) {
             if (!/duplicate key name/i.test(e.message)) throw e;
+        }
+    }
+
+    // events.home_day_order (2026-12-12): which of a Multi Day theme's 7 designs each
+    // event day uses; NULL = 1, 2, 3… The Event model reads it on every event query.
+    // Same SQL as src/database/tools/apply-event-home-day-order.js.
+    const [[dayOrder]] = await sequelize.query(
+        "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'events' AND COLUMN_NAME = 'home_day_order'",
+    );
+    if (!Number(dayOrder.n)) {
+        try {
+            await sequelize.query(
+                "ALTER TABLE `events` ADD COLUMN `home_day_order` JSON NULL COMMENT 'Multi Day theme: design day (1-7) per event day, in order. NULL = 1,2,3...' AFTER `home_screen_template_id`",
+            );
+            added.push('events.home_day_order');
+        } catch (e) {
+            if (!/duplicate column/i.test(e.message)) throw e;
         }
     }
 
