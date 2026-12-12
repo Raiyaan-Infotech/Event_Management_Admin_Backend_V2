@@ -1132,11 +1132,29 @@ const attachHomeThemeCode = async (row) => {
     row.home_theme_code = null;
     // 'single' | 'multi' (2026-12-12): multi = the app shows one home screen per event day.
     row.home_screen_type = 'single';
+    // Multi only: the day designs the app pages through — one per event day, at most
+    // as many as the theme has: [{ day, date: 'YYYY-MM-DD', image_url }].
+    row.home_day_images = [];
     const id = Number(row.home_screen_template_id);
     if (!id) return row;
-    const t = await HomeScreenTemplate.findOne({ where: { id }, attributes: ['theme_code', 'screen_type'], raw: true });
+    const t = await HomeScreenTemplate.findOne({ where: { id }, attributes: ['theme_code', 'screen_type', 'day_images'], raw: true });
     row.home_theme_code = t?.theme_code ?? null;
     row.home_screen_type = t?.screen_type || 'single';
+    if (row.home_screen_type === 'multi') {
+        let list = t.day_images;
+        if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+        const homeThemes = require('./homeScreenTemplate.service');
+        const days = homeThemes.eventDays(row.start_date, row.end_date);
+        const start = row.start_date ? Date.parse(`${String(row.start_date).slice(0, 10)}T00:00:00Z`) : NaN;
+        row.home_day_images = (Array.isArray(list) ? list : [])
+            .filter((d) => Number(d.day) >= 1 && Number(d.day) <= days && d.image_url)
+            .sort((a, b) => a.day - b.day)
+            .map((d) => ({
+                day: Number(d.day),
+                date: Number.isNaN(start) ? null : new Date(start + (d.day - 1) * 86400000).toISOString().slice(0, 10),
+                image_url: d.image_url,
+            }));
+    }
     return row;
 };
 

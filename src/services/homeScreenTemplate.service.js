@@ -105,15 +105,15 @@ const toDayImages = (raw) => {
     if (raw === null || raw === '') return null;
     let list = raw;
     if (typeof list === 'string') {
-        try { list = JSON.parse(list); } catch { throw ApiError.badRequest('Invalid day screenshots.'); }
+        try { list = JSON.parse(list); } catch { throw ApiError.badRequest('Invalid day background images.'); }
     }
-    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day screenshots.');
+    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day background images.');
     const days = list
         .filter((d) => d && typeof d === 'object' && String(d.image_url || '').trim())
         .map((d) => {
             const day = parseInt(d.day, 10);
             if (!Number.isInteger(day) || day < 1 || day > MAX_DAYS) {
-                throw ApiError.badRequest(`Day screenshots go from Day 1 to Day ${MAX_DAYS}.`);
+                throw ApiError.badRequest(`Day background images go from Day 1 to Day ${MAX_DAYS}.`);
             }
             const size = parseInt(d.image_size, 10);
             return {
@@ -125,7 +125,7 @@ const toDayImages = (raw) => {
         })
         .sort((a, b) => a.day - b.day);
     days.forEach((d, i) => {
-        if (d.day !== i + 1) throw ApiError.badRequest(`Please upload the Day ${i + 1} screenshot (days must follow on with no gap).`);
+        if (d.day !== i + 1) throw ApiError.badRequest(`Please upload the Day ${i + 1} background image (days must follow on with no gap).`);
     });
     return days.length ? days : null;
 };
@@ -215,7 +215,7 @@ const assertComplete = (row) => {
     if (!row.event_category_id) missing.push('Event Category');
     if ((row.screen_type || 'single') === 'multi') {
         const n = dayList(row.day_images).length;
-        if (n < MIN_DAYS) missing.push(n === 0 ? 'Day 1 and Day 2 Screenshots' : 'Day 2 Screenshot');
+        if (n < MIN_DAYS) missing.push(n === 0 ? 'Day 1 and Day 2 Background Images' : 'Day 2 Background Image');
     } else if (!row.image_url) missing.push('Theme Screenshot');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
 };
@@ -385,6 +385,13 @@ const update = async (id, data, userId = null, companyId = undefined) => {
             throw ApiError.badRequest(`The theme type cannot be changed while ${used} event${used === 1 ? ' uses' : 's use'} this theme.`);
         }
     }
+    // The default theme stays the default until ANOTHER theme is set as default
+    // (Set as Default) — it cannot be unticked here, or deactivated in the same save.
+    if (Number(row.is_default) === 1 && p.is_default !== undefined && Number(p.is_default) !== 1) {
+        throw ApiError.badRequest(
+            'This is the default theme for its category. Set another theme as default first.',
+        );
+    }
     // A status-only change (toggle / approval activation) skips the full check.
     const onlyStatus = Object.keys(p).every((k) => k === 'is_active');
     if (!onlyStatus) applyType(p, row.toJSON());
@@ -542,8 +549,13 @@ const assertThemeFits = async (templateId, start, end) => {
     if (reason) throw ApiError.badRequest(reason);
 };
 
-/** A theme still used by events cannot be deleted (they would lose their home page design). */
+/** A theme still used by events, or its category's default, cannot be deleted. */
 const assertNotInUse = async (id) => {
+    // The category's default theme cannot be deleted (Jamal, 2026-12-12).
+    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'is_default'] });
+    if (theme && Number(theme.is_default) === 1) {
+        throw ApiError.badRequest('The default theme cannot be deleted. Set another theme as default for this category first.');
+    }
     const n = await Event.count({ where: { home_screen_template_id: id } });
     if (n > 0) {
         throw ApiError.badRequest(
