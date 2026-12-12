@@ -105,15 +105,15 @@ const toDayImages = (raw) => {
     if (raw === null || raw === '') return null;
     let list = raw;
     if (typeof list === 'string') {
-        try { list = JSON.parse(list); } catch { throw ApiError.badRequest('Invalid day background images.'); }
+        try { list = JSON.parse(list); } catch { throw ApiError.badRequest('Invalid day preview images.'); }
     }
-    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day background images.');
+    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day preview images.');
     const days = list
         .filter((d) => d && typeof d === 'object' && String(d.image_url || '').trim())
         .map((d) => {
             const day = parseInt(d.day, 10);
             if (!Number.isInteger(day) || day < 1 || day > MAX_DAYS) {
-                throw ApiError.badRequest(`Day background images go from Day 1 to Day ${MAX_DAYS}.`);
+                throw ApiError.badRequest(`Day preview images go from Day 1 to Day ${MAX_DAYS}.`);
             }
             const size = parseInt(d.image_size, 10);
             return {
@@ -125,7 +125,7 @@ const toDayImages = (raw) => {
         })
         .sort((a, b) => a.day - b.day);
     days.forEach((d, i) => {
-        if (d.day !== i + 1) throw ApiError.badRequest(`Please upload the Day ${i + 1} background image (days must follow on with no gap).`);
+        if (d.day !== i + 1) throw ApiError.badRequest(`Please upload the Day ${i + 1} preview image (days must follow on with no gap).`);
     });
     return days.length ? days : null;
 };
