@@ -14,6 +14,11 @@ const getStats = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, { stats });
 });
 
+const nextCode = asyncHandler(async (req, res) => {
+    const theme_code = await service.nextThemeCode();
+    return ApiResponse.success(res, { theme_code });
+});
+
 const getById = asyncHandler(async (req, res) => {
     const homeScreenTemplate = await service.getById(req.params.id, req.companyId);
     return ApiResponse.success(res, { homeScreenTemplate });
@@ -59,4 +64,4 @@ const assertDeletable = asyncHandler(async (req, res, next) => {
     next();
 });
 
-module.exports = { getAll, getStats, getById, create, update, updateStatus, deleteById, setDefault, assignedEvents, assertDeletable };
+module.exports = { getAll, getStats, nextCode, getById, create, update, updateStatus, deleteById, setDefault, assignedEvents, assertDeletable };

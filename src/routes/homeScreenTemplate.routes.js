@@ -14,6 +14,7 @@ router.use(extractCompanyContext);
 
 // Before `/:id`, or Express reads "stats" as an id.
 router.get('/stats', hasPermission('home_screen_templates.view'), controller.getStats);
+router.get('/next-code', hasPermission('home_screen_templates.create'), controller.nextCode);
 
 router.get('/', hasPermission('home_screen_templates.view'), controller.getAll);
 router.get('/:id', hasPermission('home_screen_templates.view'), controller.getById);

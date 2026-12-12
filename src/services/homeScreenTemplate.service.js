@@ -302,6 +302,21 @@ const getAll = async (query = {}, companyId = undefined) => {
 };
 
 /** The list's count cards: Total / Active / Inactive / Default / Assigned to Events. */
+/**
+ * The next free Theme ID ("THM-007"). Counts DELETED themes too: a Theme ID is
+ * never reused (the uniqueness check is paranoid:false), so the create form
+ * must not suggest a deleted theme's code (found on live 2026-12-12: THM-006).
+ */
+const nextThemeCode = async () => {
+    const rows = await HomeScreenTemplate.findAll({ attributes: ['theme_code'], paranoid: false, raw: true });
+    let max = 0;
+    for (const r of rows) {
+        const m = /^THM-(\d+)$/.exec(r.theme_code || '');
+        if (m) max = Math.max(max, Number(m[1]));
+    }
+    return `THM-${String(max + 1).padStart(3, '0')}`;
+};
+
 const getStats = async (companyId = undefined) => {
     const where = {};
     if (companyId !== undefined && companyId !== null) where.company_id = companyId;
@@ -570,6 +585,7 @@ const deleteById = async (id, userId = null, companyId = undefined) => {
 };
 
 module.exports = {
+    nextThemeCode,
     getAll,
     getStats,
     getById,
