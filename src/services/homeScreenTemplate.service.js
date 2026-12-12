@@ -30,10 +30,15 @@ const { Op } = Sequelize;
 /** Theme ID: "THM-" + at least 3 digits. The app codes each theme by it. */
 const THEME_CODE = /^THM-\d{3,6}$/;
 
-/** Theme types (2026-12-12). A multi theme has one screenshot per event day, Day 1..MAX_DAYS. */
+/**
+ * Theme types (2026-12-12). A multi theme has a design for EVERY one of 7 days
+ * (Jamal: "all multi day should be 7 days mandatory"); an event of N days picks
+ * which N of the 7 it uses (events.home_day_order).
+ */
 const SCREEN_TYPES = ['single', 'multi'];
-const MIN_DAYS = 2;
 const MAX_DAYS = 7;
+/** The longest an event can run, start to end inclusive (all events, 2026-12-12). */
+const MAX_EVENT_DAYS = 7;
 
 const WRITABLE_FIELDS = [
     'theme_code', 'is_default', 'show_to_organizer', 'screen_type', 'day_images',
@@ -97,9 +102,9 @@ const toColors = (raw, count) => {
 
 /**
  * Multi Day screenshots: a list of { day, image_url, image_name?, image_size? }.
- * Empty slots are dropped; the days that remain must be 1, 2, 3... with no gap
- * (a 4-day event needs Days 1–4), at most MAX_DAYS. Shape only — the count rule
- * (at least MIN_DAYS for a multi theme) is in assertComplete.
+ * Empty slots are dropped; the days that remain must be 1, 2, 3... with no gap,
+ * at most MAX_DAYS. Shape only — the count rule (all MAX_DAYS for a multi
+ * theme) is in assertComplete.
  */
 const toDayImages = (raw) => {
     if (raw === null || raw === '') return null;
@@ -214,8 +219,10 @@ const assertComplete = (row) => {
     if (!row.name) missing.push('Theme Name');
     if (!row.event_category_id) missing.push('Event Category');
     if ((row.screen_type || 'single') === 'multi') {
-        const n = dayList(row.day_images).length;
-        if (n < MIN_DAYS) missing.push(n === 0 ? 'Day 1 and Day 2 Background Images' : 'Day 2 Background Image');
+        const have = new Set(dayList(row.day_images).map((d) => Number(d.day)));
+        const absent = [];
+        for (let d = 1; d <= MAX_DAYS; d++) if (!have.has(d)) absent.push(d);
+        if (absent.length) missing.push(`Day ${absent.join(', ')} Preview Image${absent.length > 1 ? 's' : ''} (a Multi Day theme needs all ${MAX_DAYS} days)`);
     } else if (!row.image_url) missing.push('Theme Screenshot');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
 };
@@ -544,8 +551,9 @@ const eventDays = (start, end) => {
 
 /**
  * Can this theme be the home screen of an event on these dates? A single theme fits
- * any event; a multi theme needs a multi-day event and a screenshot for every day of
- * it (a 3-day event uses Days 1–3). Returns null when it fits, else the reason.
+ * any event; a multi theme needs a multi-day event and at least as many day designs
+ * as the event has days (the client picks which ones — home_day_order). Returns null
+ * when it fits, else the reason.
  */
 const themeFitError = (theme, start, end) => {
     if (!theme || (theme.screen_type || 'single') !== 'multi') return null;
@@ -562,6 +570,40 @@ const assertThemeFits = async (templateId, start, end) => {
     const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'screen_type', 'day_images'], raw: true });
     const reason = themeFitError(theme, start, end);
     if (reason) throw ApiError.badRequest(reason);
+};
+
+/**
+ * Which theme design each event day uses: the client's pick when it is whole, else
+ * designs 1, 2, 3… in order. Always `days` long, values 1..available.
+ */
+const dayOrderFor = (order, days, available = MAX_DAYS) => {
+    let list = order;
+    if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = null; } }
+    const ok = Array.isArray(list) && list.length === days
+        && list.every((n) => Number.isInteger(Number(n)) && Number(n) >= 1 && Number(n) <= available)
+        && new Set(list.map(Number)).size === list.length;
+    if (ok) return list.map(Number);
+    return Array.from({ length: days }, (_, i) => Math.min(i + 1, available));
+};
+
+/**
+ * The submitted home_day_order: null (= in order) or one distinct design day per event
+ * day. Throws a message for the form when it does not match the event's days.
+ */
+const toDayOrder = (raw, days) => {
+    if (raw === null || raw === undefined || raw === '') return null;
+    let list = raw;
+    if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = null; } }
+    if (!Array.isArray(list)) throw ApiError.badRequest('Invalid day designs.');
+    const nums = list.map((n) => parseInt(n, 10));
+    if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > MAX_DAYS)) {
+        throw ApiError.badRequest(`Each day design must be one of Day 1 to Day ${MAX_DAYS}.`);
+    }
+    if (new Set(nums).size !== nums.length) throw ApiError.badRequest('Please choose a different design for each day.');
+    if (nums.length !== days) {
+        throw ApiError.badRequest(`Please choose ${days} day design${days === 1 ? '' : 's'} — one for each day of the event.`);
+    }
+    return nums;
 };
 
 /** A theme still used by events, or its category's default, cannot be deleted. */
@@ -598,6 +640,10 @@ module.exports = {
     assignedEvents,
     listForClient,
     eventDays,
+    dayOrderFor,
+    toDayOrder,
+    MAX_DAYS,
+    MAX_EVENT_DAYS,
     themeFitError,
     assertThemeFits,
     // Alias used by approval.service.js executeApprovedAction

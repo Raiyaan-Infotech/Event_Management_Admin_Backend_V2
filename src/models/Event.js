@@ -115,6 +115,12 @@ module.exports = (sequelize) => {
             // Mobile app home screen design (home_screen_templates), picked in
             // the portal wizard's Step 1. NULL = none picked.
             home_screen_template_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+            /**
+             * Multi Day themes (2026-12-12): which of the theme's 7 day designs each
+             * event day uses, in event-day order — [2, 5, 7] = Day 1 shows design 2,
+             * Day 2 design 5, Day 3 design 7. NULL = designs 1, 2, 3… in order.
+             */
+            home_day_order: { type: DataTypes.JSON, allowNull: true },
             primary_color: { type: DataTypes.STRING(9), allowNull: true },
             secondary_color: { type: DataTypes.STRING(9), allowNull: true },
 

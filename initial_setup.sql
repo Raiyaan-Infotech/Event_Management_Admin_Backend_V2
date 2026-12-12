@@ -2095,6 +2095,7 @@ CREATE TABLE IF NOT EXISTS `events` (
   `disabled_app_menu_ids` json DEFAULT NULL COMMENT 'plan app features switched OFF for this event; NULL/[] = all on',
   `theme_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `home_screen_template_id` int unsigned DEFAULT NULL COMMENT 'Mobile app home screen design (home_screen_templates)',
+  `home_day_order` json DEFAULT NULL COMMENT 'Multi Day theme: design day (1-7) per event day, in order. NULL = 1,2,3...',
   `primary_color` varchar(9) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Hex, #RRGGBB or #RRGGBBAA',
   `secondary_color` varchar(9) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Hex, #RRGGBB or #RRGGBBAA',
   `cover_image` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'The event''s own photo — mobile list card and event screen. NULL = template artwork. See apply-event-cover-image.js',

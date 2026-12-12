@@ -72,6 +72,11 @@ const createBooking = async (clientId, body = {}) => {
     const endRaw = String(body.end_date || '');
     const end = DATE_ONLY.test(endRaw) && endRaw > start ? endRaw : null;
     if (start < todayStr()) throw ApiError.badRequest('The event date cannot be in the past.');
+    // Every event runs 1 to 7 days (Jamal, 2026-12-12) — the booking is that event's dates.
+    const homeThemes = require('./homeScreenTemplate.service');
+    if (end && homeThemes.eventDays(start, end) > homeThemes.MAX_EVENT_DAYS) {
+        throw ApiError.badRequest(`An event can run for at most ${homeThemes.MAX_EVENT_DAYS} days. Please choose an end date within ${homeThemes.MAX_EVENT_DAYS} days of the start date.`);
+    }
 
     const { client, subscription } = await billing.getCurrentSubscription(clientId);
     const plan = await billing.findPickablePlan(client, body.plan_id);

@@ -66,7 +66,7 @@ const WRITABLE_FIELDS = [
     'privacy', 'status',
     'menu_ids', 'disabled_app_menu_ids',
     'theme_id', 'primary_color', 'secondary_color',
-    'home_screen_template_id',
+    'home_screen_template_id', 'home_day_order',
     'cover_image', 'custom_image', 'logo_image',
     'components', 'component_order',
     'qr_style',
@@ -159,6 +159,33 @@ const present = (event) => {
         disabled_app_menu_ids: Array.isArray(plain.disabled_app_menu_ids) ? plain.disabled_app_menu_ids : [],
         derived_status: deriveStatus(plain),
     };
+};
+
+/** Every event runs 1 to 7 days, start to end inclusive (Jamal, 2026-12-12). */
+const assertEventLength = (start, end) => {
+    if (!start || !end) return;
+    const homeThemes = require('./homeScreenTemplate.service');
+    if (homeThemes.eventDays(start, end) > homeThemes.MAX_EVENT_DAYS) {
+        throw ApiError.badRequest(`An event can run for at most ${homeThemes.MAX_EVENT_DAYS} days. Please choose an end date within ${homeThemes.MAX_EVENT_DAYS} days of the start date.`);
+    }
+};
+
+/**
+ * The home_day_order to store for an event: the client's pick of design days when the
+ * theme is Multi Day (one distinct design per event day), else NULL. `raw` undefined =
+ * not submitted: keep `current` while it still matches the days, else back to in-order.
+ */
+const resolveDayOrder = async (templateId, start, end, raw, current = null) => {
+    const homeThemes = require('./homeScreenTemplate.service');
+    const id = Number(templateId);
+    if (!id) return null;
+    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['screen_type'], raw: true });
+    if ((theme?.screen_type || 'single') !== 'multi') return null;
+    const days = homeThemes.eventDays(start, end);
+    if (raw !== undefined) return homeThemes.toDayOrder(raw, days);
+    let list = current;
+    if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = null; } }
+    return Array.isArray(list) && list.length === days ? list : null;
 };
 
 /** Trim a string field, mapping '' to null so an empty box is not stored as ''. */
@@ -310,6 +337,11 @@ const normalise = async (clientId, body, { partial = false, bookingId = null, cu
     if (data.start_date && data.end_date && data.end_date < data.start_date) {
         throw ApiError.badRequest('The end date cannot be before the start date.');
     }
+    assertEventLength(data.start_date, data.end_date);
+
+    // Multi Day theme: which day designs the event uses. Checked against the event's
+    // days and theme in create / update (a partial edit may not carry the dates).
+    if (has('home_day_order')) data.home_day_order = picked.home_day_order;
 
     if (has('privacy')) {
         const value = String(picked.privacy || '').toLowerCase();
@@ -572,6 +604,9 @@ const createEvent = async (clientId, body) => {
         // Single Day / Multi Day (2026-12-12): a Multi Day theme needs a design for every event day.
         await homeThemes.assertThemeFits(data.home_screen_template_id, data.start_date, data.end_date);
     }
+    data.home_day_order = await resolveDayOrder(
+        data.home_screen_template_id, data.start_date, data.end_date, data.home_day_order,
+    );
 
     if (booking && String(data.start_date) !== String(booking.start_date)) {
         throw ApiError.badRequest(`This booking is for ${booking.start_date}. Please keep the booked event date.`);
@@ -1144,16 +1179,22 @@ const attachHomeThemeCode = async (row) => {
         let list = t.day_images;
         if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
         const homeThemes = require('./homeScreenTemplate.service');
-        const days = homeThemes.eventDays(row.start_date, row.end_date);
+        const days = Math.min(homeThemes.eventDays(row.start_date, row.end_date), homeThemes.MAX_EVENT_DAYS);
         const start = row.start_date ? Date.parse(`${String(row.start_date).slice(0, 10)}T00:00:00Z`) : NaN;
-        row.home_day_images = (Array.isArray(list) ? list : [])
-            .filter((d) => Number(d.day) >= 1 && Number(d.day) <= days && d.image_url)
-            .sort((a, b) => a.day - b.day)
-            .map((d) => ({
-                day: Number(d.day),
-                date: Number.isNaN(start) ? null : new Date(start + (d.day - 1) * 86400000).toISOString().slice(0, 10),
-                image_url: d.image_url,
-            }));
+        const byDay = new Map((Array.isArray(list) ? list : [])
+            .filter((d) => d && d.image_url)
+            .map((d) => [Number(d.day), d.image_url]));
+        // Event day i shows the design the client picked for it (home_day_order),
+        // else design i. `design_day` is the theme day the app draws (1..7).
+        const order = homeThemes.dayOrderFor(row.home_day_order, days, Math.max(byDay.size, 1));
+        row.home_day_images = order
+            .map((designDay, i) => ({
+                day: i + 1,
+                design_day: designDay,
+                date: Number.isNaN(start) ? null : new Date(start + i * 86400000).toISOString().slice(0, 10),
+                image_url: byDay.get(designDay) ?? null,
+            }))
+            .filter((d) => d.image_url);
     }
     return row;
 };
@@ -1719,6 +1760,17 @@ const updateEvent = async (clientId, eventId, body) => {
     // Event Availability: re-checked only when the dates or the category actually change.
     const nextStart = data.start_date ?? event.start_date;
     const nextEnd = data.end_date ?? event.end_date;
+    assertEventLength(nextStart, nextEnd);
+
+    // Multi Day day designs: re-checked when the theme, the dates or the pick change.
+    const nextTemplate = data.home_screen_template_id !== undefined ? data.home_screen_template_id : event.home_screen_template_id;
+    if ('home_day_order' in data || 'home_screen_template_id' in data || 'start_date' in data || 'end_date' in data) {
+        data.home_day_order = await resolveDayOrder(
+            nextTemplate, nextStart, nextEnd,
+            'home_day_order' in data ? data.home_day_order : undefined,
+            event.home_day_order,
+        );
+    }
     const nextCat = data.event_category_id !== undefined ? data.event_category_id : event.event_category_id;
     if (nextStart !== event.start_date || (nextEnd || null) !== (event.end_date || null) || nextCat !== event.event_category_id) {
         const availability = await eventAvailability.assertEventDatesBookable({
