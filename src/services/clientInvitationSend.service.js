@@ -107,7 +107,9 @@ const placeholderValues = (event, guest) => {
 };
 
 /** Fills {placeholders}; a line whose placeholders are all empty is dropped (as on screen). */
-const renderInvite = (text, values) => String(text || '').split('\n').map((line) => {
+const renderInvite = (text, values) => String(text || '').split('\n').map((raw) => {
+    // No host names: "invited to X of {couple_names}." becomes "invited to X." (not "X of .").
+    const line = values.couple_names ? raw : raw.replace(/\s+of\s+\{couple_names\}/g, '');
     const keys = [...line.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => k in values);
     if (keys.length && keys.every((k) => !values[k])) return null;
     return line.replace(/\{(\w+)\}/g, (all, k) => (k in values ? values[k] : all));
@@ -178,8 +180,10 @@ const buildTemplateEmail = (template, event, guest, message) => {
 /**
  * Emails the given invitation_sends rows (channel email) and marks each sent or
  * failed. Then the organizer gets the invitation_delivery_report. Returns counts.
+ * `appGuestIds`: guests who get the In App channel in the same send — they get
+ * no second app notification / push from the email template (2026-12-14).
  */
-const deliverEmails = async (client, event, rows) => {
+const deliverEmails = async (client, event, rows, appGuestIds = new Set()) => {
     if (!rows.length) return { sent: 0, failed: 0 };
     const emailSender = require('./emailSender.service');
     const guests = await Guest.findAll({
@@ -228,8 +232,8 @@ const deliverEmails = async (client, event, rows) => {
     }
 
     // Guests already in the app also get the template's In-app / Push (no second email).
-    if (template) {
-        const invitedIds = rows.map((r) => r.guest_id);
+    if (template && rows.some((r) => !appGuestIds.has(r.guest_id))) {
+        const invitedIds = rows.map((r) => r.guest_id).filter((id) => !appGuestIds.has(id));
         const { EventParticipant } = require('../models');
         const joined = await EventParticipant.findAll({
             where: { event_id: event.id, guest_id: { [Op.in]: invitedIds }, participant_client_id: { [Op.ne]: null } },
@@ -354,7 +358,10 @@ const deliverDue = async () => {
                 { invited_at: now, invite_channels: [ch], invite_message: String(part[0].message || '').slice(0, 1000) },
                 { where: { website_client_id: clientId, id: { [Op.in]: part.map((r) => r.guest_id) } } },
             );
-            if (ch === 'email') await deliverEmails(client, event, part);
+            if (ch === 'email') {
+                const inApp = new Set(list.filter((r) => r.channel === 'in_app').map((r) => r.guest_id));
+                await deliverEmails(client, event, part, inApp);
+            }
             else await deliverInApp(event, part);
         }
     }
@@ -550,7 +557,10 @@ const send = async (client, body = {}) => {
     for (const { ch, guests } of perChannel) {
         const mine = rows.filter((r) => r.channel === ch);
         let outcome = null;
-        if (!scheduledAt && mine.length && ch === 'email') outcome = await deliverEmails(client, event, mine);
+        if (!scheduledAt && mine.length && ch === 'email') {
+            const inApp = new Set(rows.filter((r) => r.channel === 'in_app').map((r) => r.guest_id));
+            outcome = await deliverEmails(client, event, mine, inApp);
+        }
         if (!scheduledAt && mine.length && ch === 'in_app') outcome = await deliverInApp(event, mine, registered);
         byChannel[ch] = {
             recipients: guests.length,
