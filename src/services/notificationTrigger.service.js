@@ -40,6 +40,7 @@ const TEMPLATE_TRIGGER_KEYS = {
     RSVP_CONFIRMATION: 'rsvp_confirmation',
     RSVP_DECLINED: 'rsvp_declined',
     EVENT_DAY_REMINDER: 'event_day_reminder',
+    AGENDA_UPDATED: 'agenda_updated',
     INVITATION_SEND: 'invitation_send',
     REMINDER_24H: 'reminder_24h',
     // Plan allowances crossing 50% / 75% / 100% (storage per account, photos /

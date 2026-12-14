@@ -184,6 +184,43 @@ const normalise = (body, event, current = null) => {
     return data;
 };
 
+/*
+  "Agenda Updated" to the event's guests (Jamal, 2026-12-14): a tap on it opens
+  the app's Agenda page. Debounced per event — a host editing five items in a
+  row sends ONE notice, AGENDA_NOTIFY_DELAY_MS after the last change, naming
+  what changed. In memory: a restart inside that minute drops the notice,
+  which is acceptable for a "the schedule changed" nudge.
+*/
+const AGENDA_NOTIFY_DELAY_MS = 60 * 1000;
+const pendingAgenda = new Map(); // eventId -> { timer, titles: Map(title -> time) }
+
+const agendaWhen = (item) => {
+    const date = item.agenda_date ? String(item.agenda_date).slice(0, 10) : '';
+    const time = hhmm(item.start_time) || '';
+    return [date, time].filter(Boolean).join(' ');
+};
+
+const queueAgendaNotice = (eventId, item, action) => {
+    const id = Number(eventId);
+    if (!id) return;
+    const entry = pendingAgenda.get(id) || { timer: null, titles: new Map() };
+    const label = action === 'removed' ? `${item.title} (removed)` : String(item.title || 'Agenda item');
+    entry.titles.set(label, action === 'removed' ? '' : agendaWhen(item));
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+        pendingAgenda.delete(id);
+        const titles = [...entry.titles.keys()];
+        const one = titles.length === 1;
+        const agendaItem = titles.length > 3 ? `${titles.slice(0, 3).join(', ')} and ${titles.length - 3} more` : titles.join(', ');
+        require('./notificationTrigger.service').notifyGuests('agenda_updated', {
+            eventId: id,
+            values: { agenda_item: agendaItem, agenda_time: one ? entry.titles.get(titles[0]) : '' },
+        });
+    }, AGENDA_NOTIFY_DELAY_MS);
+    if (entry.timer.unref) entry.timer.unref();
+    pendingAgenda.set(id, entry);
+};
+
 const ORDER = [['sort_order', 'ASC'], ['agenda_date', 'ASC'], ['start_time', 'ASC'], ['id', 'ASC']];
 
 const listFor = async (event) => {
@@ -233,6 +270,7 @@ const create = async (clientId, eventId, body = {}) => {
         sort_order: await nextSort(event.id),
         company_id: event.company_id ?? null,
     });
+    queueAgendaNotice(event.id, row, 'added');
     return present(row);
 };
 
@@ -246,8 +284,14 @@ const update = async (clientId, itemId, body = {}) => {
     const event = await resolveEvent(clientId, item.event_id);
     const before = imagesOf(item.images);
     const data = normalise(body, event, item);
+    const prev = item.toJSON();
     await item.update(data);
     if (data.images) await deleteImages(before.filter((u) => !data.images.includes(u)));
+    // Guests are told only about what they see change: title, day, time, place.
+    const seen = (f, v) => (v == null ? '' : /time$/.test(f) ? hhmm(v) : /date$/.test(f) ? String(v).slice(0, 10) : String(v).trim());
+    if (['title', 'agenda_date', 'end_date', 'start_time', 'end_time', 'location'].some((f) => f in data && seen(f, prev[f]) !== seen(f, item[f]))) {
+        queueAgendaNotice(event.id, item, 'changed');
+    }
     return present(item);
 };
 
@@ -277,6 +321,7 @@ const duplicate = async (clientId, itemId) => {
         sort_order: src.sort_order + 1,
         company_id: src.company_id,
     });
+    queueAgendaNotice(src.event_id, copy, 'added');
     return present(copy);
 };
 
@@ -285,6 +330,7 @@ const remove = async (clientId, itemId) => {
     const images = imagesOf(item.images);
     const eventId = item.event_id;
     await item.destroy();
+    queueAgendaNotice(eventId, item, 'removed');
 
     // A duplicated item shares its images — keep any URL another item still uses.
     if (images.length) {

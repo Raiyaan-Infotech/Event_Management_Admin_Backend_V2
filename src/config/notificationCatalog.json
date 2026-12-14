@@ -4401,7 +4401,7 @@
     "email",
     "in_app"
    ],
-   "live": false,
+   "live": true,
    "variables": [
     "guest_name",
     "event_name",

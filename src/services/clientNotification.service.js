@@ -99,6 +99,12 @@ const PARTICIPANT_TYPES = [
     'event_reminder',
     'event_updated',
     'event_cancelled',
+    // Added 2026-12-14 with their triggers — were missing, so the app's list
+    // hid them even though they were stored.
+    'rsvp_declined',
+    'invitation_send',
+    'event_day_reminder',
+    'agenda_updated',
 ];
 /*
   ⚠ welcome_invitation is written twice: to the welcomed guest AND, as a record,
