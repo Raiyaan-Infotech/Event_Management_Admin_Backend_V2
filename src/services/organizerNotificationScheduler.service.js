@@ -8,6 +8,7 @@ const logger = require('../utils/logger');
  * Each job runs once a day (India time) and picks the rows whose date matches today's
  * window exactly, so one row is sent once without a "sent" table:
  *
+ *   07:00  event_day_reminder        event starts today, to the event's guests
  *   09:00  event_approaching         event starts in 7 days
  *          event_reminder_organizer  event starts tomorrow
  *          event_reminder            same, to the event's guests (in-app / push)
@@ -101,6 +102,16 @@ const sendForEvents = async (key, events, extra = {}) => {
  * meant the same but forced a scan of every event (performance, 2026-12-04).
  */
 const endsOn = (d) => ({ [Op.or]: [{ end_date: d }, { end_date: null, start_date: d }] });
+
+/* ── 07:00 ─────────────────────────────────────────────────────────────── */
+
+/** "Today is the big day" to the guests of every live event starting today (Jamal, 2026-12-14). */
+const earlyMorning = async () => {
+    const guestTrigger = require('./notificationTrigger.service');
+    const today = await liveEvents({ start_date: istDate(0) });
+    for (const e of today) await guestTrigger.sendGuestTemplate('event_day_reminder', { eventId: e.id }).catch(() => null);
+    return { event_day_reminder: today.length };
+};
 
 /* ── 09:00 ─────────────────────────────────────────────────────────────── */
 
@@ -255,11 +266,12 @@ const run = (label, job) => async () => {
 const start = () => {
     if (tasks.length || process.env.ORGANIZER_NOTIFICATIONS_SCHEDULER === 'off') return;
     tasks = [
+        cron.schedule('0 7 * * *', run('07:00', earlyMorning), { timezone: TZ }),
         cron.schedule('0 9 * * *', run('09:00', morning), { timezone: TZ }),
         cron.schedule('0 20 * * *', run('20:00', evening), { timezone: TZ }),
         cron.schedule('0 * * * *', run('hourly', hourly), { timezone: TZ }),
     ];
-    console.log('Organizer notification scheduler started (09:00 / 20:00 IST + hourly)');
+    console.log('Organizer notification scheduler started (07:00 / 09:00 / 20:00 IST + hourly)');
 };
 
 const stop = () => {
@@ -267,4 +279,4 @@ const stop = () => {
     tasks = [];
 };
 
-module.exports = { start, stop, morning, evening, hourly, istDate };
+module.exports = { start, stop, earlyMorning, morning, evening, hourly, istDate };

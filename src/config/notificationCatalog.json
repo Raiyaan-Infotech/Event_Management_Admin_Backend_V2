@@ -3305,7 +3305,7 @@
     "email",
     "whatsapp"
    ],
-   "live": false,
+   "live": true,
    "variables": [
     "guest_name",
     "event_name",
@@ -3320,7 +3320,8 @@
     "invitation_link",
     "qr_link",
     "organizer",
-    "contact_phone"
+    "contact_phone",
+    "personal_message"
    ],
    "suggested": {
     "email": {
@@ -3368,7 +3369,7 @@
     "email",
     "whatsapp"
    ],
-   "live": false,
+   "live": true,
    "variables": [
     "guest_name",
     "event_name",
@@ -3383,7 +3384,8 @@
     "invitation_link",
     "qr_link",
     "organizer",
-    "contact_phone"
+    "contact_phone",
+    "personal_message"
    ],
    "suggested": {
     "email": {
@@ -3431,7 +3433,7 @@
     "email",
     "whatsapp"
    ],
-   "live": false,
+   "live": true,
    "variables": [
     "guest_name",
     "event_name",
@@ -3446,7 +3448,8 @@
     "invitation_link",
     "qr_link",
     "organizer",
-    "contact_phone"
+    "contact_phone",
+    "personal_message"
    ],
    "suggested": {
     "email": {
@@ -3871,7 +3874,7 @@
     "email",
     "in_app"
    ],
-   "live": false,
+   "live": true,
    "variables": [
     "guest_name",
     "event_name",
@@ -3981,6 +3984,47 @@
     "in_app": {
      "title": "See you soon!",
      "content": "Dear {{guest_name}}, this is a friendly reminder that {{event_name}} is coming up."
+    }
+   }
+  },
+  {
+   "key": "event_day_reminder",
+   "label": "Event day reminder (07:00 on the day)",
+   "section": "B3",
+   "audience": "guest",
+   "also": [],
+   "channels": [
+    "email",
+    "in_app"
+   ],
+   "live": true,
+   "variables": [
+    "guest_name",
+    "event_name",
+    "event_date",
+    "event_time",
+    "venue_name",
+    "map_link",
+    "changes",
+    "rsvp_status",
+    "guest_count",
+    "rsvp_link",
+    "rsvp_deadline",
+    "organizer"
+   ],
+   "suggested": {
+    "email": {
+     "subject": "Today is the day: {{event_name}}",
+     "preheader": "See you at {{venue_name}} at {{event_time}}.",
+     "heading": "Today is the big day!",
+     "body": "<p>Dear {{guest_name}}, today is {{event_name}}.</p>\n<p><strong>Time:</strong> {{event_time}}</p>\n<p><strong>Venue:</strong> {{venue_name}}</p>\n<p><strong>Map:</strong> {{map_link}}</p>",
+     "button_label": "Get directions",
+     "button_url": "{{map_link}}",
+     "footer": "Sent at 07:00 on the event day. You are receiving this because {{organizer}} added you to {{event_name}} on EventInvit."
+    },
+    "in_app": {
+     "title": "Today is the big day!",
+     "content": "Dear {{guest_name}}, {{event_name}} begins today at {{event_time}} at {{venue_name}}."
     }
    }
   },

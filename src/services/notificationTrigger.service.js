@@ -39,6 +39,8 @@ const TEMPLATE_TRIGGER_KEYS = {
     WELCOME_INVITATION: 'welcome_invitation',
     RSVP_CONFIRMATION: 'rsvp_confirmation',
     RSVP_DECLINED: 'rsvp_declined',
+    EVENT_DAY_REMINDER: 'event_day_reminder',
+    INVITATION_SEND: 'invitation_send',
     REMINDER_24H: 'reminder_24h',
     // Plan allowances crossing 50% / 75% / 100% (storage per account, photos /
     // videos per event). See USAGE_LEVELS.
@@ -574,7 +576,7 @@ const emailGuest = async (template, to, vars) => {
  *   guests: EventParticipant rows / plain objects, or omit for every joined guest.
  *   values: extra {{variables}} on top of the event + guest ones.
  */
-const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null } = {}) => {
+const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null, skipEmail = false } = {}) => {
     const event = await Event.findByPk(ev?.id || eventId, { attributes: GUEST_EVENT_ATTRS, paranoid: false });
     if (!event) return { status: 'skipped', reason: 'event not found' };
 
@@ -583,7 +585,8 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
     if (!(await isTemplateEnabledForEvent(event.id, template.id))) return { status: 'skipped', reason: 'turned off for this event' };
 
     const channels = Array.isArray(template.channels) ? template.channels : [];
-    const email = wantsEmail(template);
+    // skipEmail: the caller already emailed these guests (the invitation email).
+    const email = !skipEmail && wantsEmail(template);
     if (!channels.includes('in_app') && !channels.includes('push') && !email) return { status: 'skipped', reason: 'no channel ticked' };
 
     let list = guests;

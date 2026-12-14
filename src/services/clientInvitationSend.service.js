@@ -129,6 +129,39 @@ const buildInviteEmail = (event, guest, subject, message) => {
 const FROM_ADDRESS = () => process.env.INVITATION_FROM_EMAIL || 'invitations@eventinvit.in';
 
 /**
+ * The admin Message Template linked to "Invitation sent" (trigger invitation_send) for
+ * this event's category, when it is active and switched on for the event (Jamal,
+ * 2026-12-14: "Wedding Invitation goes by template"). null = use the built-in email.
+ */
+const invitationTemplate = async (event) => {
+    const trigger = require('./notificationTrigger.service');
+    const t = await trigger.findApplicableTemplate('invitation_send', event).catch(() => null);
+    if (!t) return null;
+    return (await trigger.isTemplateEnabledForEvent(event.id, t.id)) ? t : null;
+};
+const templateHasEmail = (t) => !!t && Array.isArray(t.channels) && t.channels.includes('email') && !!t.email_subject && !!t.email_body;
+
+/** The invitation email built from the admin template: {{placeholders}} + the organizer's own note. */
+const buildTemplateEmail = (template, event, guest, message) => {
+    const templates = require('./notificationTemplate.service');
+    const values = placeholderValues(event, guest);
+    const all = {
+        ...values,
+        qr_link: values.invitation_link,
+        personal_message: renderInvite(message, values),
+    };
+    const replyTo = EMAIL_RE.test(template.email_reply_to || '') ? template.email_reply_to
+        : (EMAIL_RE.test(event.contact_email || '') ? event.contact_email : '');
+    return {
+        subject: templates.fillValues(template.email_subject, all, { blank: true }).replace(/\s+/g, ' ').trim() || event.name,
+        html: templates.buildEmailHtml(template, all, { blank: true }),
+        fromName: (template.email_sender_name || values.couple_names || event.name || 'EventInvit').slice(0, 60),
+        fromAddress: EMAIL_RE.test(template.email_sender_email || '') ? template.email_sender_email : FROM_ADDRESS(),
+        replyTo: replyTo || undefined,
+    };
+};
+
+/**
  * Emails the given invitation_sends rows (channel email) and marks each sent or
  * failed. Then the organizer gets the invitation_delivery_report. Returns counts.
  */
@@ -141,6 +174,8 @@ const deliverEmails = async (client, event, rows) => {
         paranoid: false,
     });
     const byId = new Map(guests.map((g) => [g.id, g]));
+    const template = await invitationTemplate(event);
+    const useTemplate = templateHasEmail(template);
     const sentIds = [];
     const failed = [];
     const queue = [...rows];
@@ -149,11 +184,19 @@ const deliverEmails = async (client, event, rows) => {
             const g = byId.get(r.guest_id);
             try {
                 if (!g || !g.email) throw new Error('Guest has no email address.');
-                const mail = buildInviteEmail(event, g, r.subject || event.name, r.message);
-                await emailSender.sendDirect({
-                    to: g.email, subject: mail.subject, body: mail.html,
-                    fromName: mail.fromName, fromAddress: FROM_ADDRESS(), replyTo: mail.replyTo,
-                });
+                if (useTemplate) {
+                    const t = buildTemplateEmail(template, event, g, r.message);
+                    await emailSender.sendDirect({
+                        to: g.email, subject: t.subject, body: t.html,
+                        fromName: t.fromName, fromAddress: t.fromAddress, replyTo: t.replyTo,
+                    });
+                } else {
+                    const mail = buildInviteEmail(event, g, r.subject || event.name, r.message);
+                    await emailSender.sendDirect({
+                        to: g.email, subject: mail.subject, body: mail.html,
+                        fromName: mail.fromName, fromAddress: FROM_ADDRESS(), replyTo: mail.replyTo,
+                    });
+                }
                 sentIds.push(r.id);
             } catch (err) {
                 failed.push({ id: r.id, reason: String(err.message || 'Could not send').slice(0, 250) });
@@ -168,6 +211,26 @@ const deliverEmails = async (client, event, rows) => {
     }
     for (const f of failed) {
         await InvitationSend.update({ status: 'failed', failed_reason: f.reason }, { where: { id: f.id } });
+    }
+
+    // Guests already in the app also get the template's In-app / Push (no second email).
+    if (template) {
+        const invitedIds = rows.map((r) => r.guest_id);
+        const { EventParticipant } = require('../models');
+        const joined = await EventParticipant.findAll({
+            where: { event_id: event.id, guest_id: { [Op.in]: invitedIds }, participant_client_id: { [Op.ne]: null } },
+            attributes: ['id', 'name', 'participant_client_id'],
+        }).catch(() => []);
+        if (joined.length) {
+            const values = placeholderValues(event, {});
+            require('./notificationTrigger.service').notifyGuests('invitation_send', {
+                eventId: event.id,
+                guests: joined,
+                values: { ...values, qr_link: values.invitation_link },
+                link: values.invitation_link || null,
+                skipEmail: true,
+            });
+        }
     }
 
     const mail = require('./notificationEmail.service');

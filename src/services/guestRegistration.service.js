@@ -1188,6 +1188,14 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
             },
         });
     }
+    // "No" -> the RSVP Declined template to the guest (Jamal, 2026-12-14).
+    if (String(guest.response_type) === 'no') {
+        require('./notificationTrigger.service').notifyGuests('rsvp_declined', {
+            eventId: event.id,
+            guests: [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }],
+            values: { rsvp_status: 'Not Attending' },
+        });
+    }
 
     return getMyRsvp(clientId, eventId);
 };
