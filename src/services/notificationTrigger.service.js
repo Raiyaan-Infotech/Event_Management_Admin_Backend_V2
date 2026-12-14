@@ -577,7 +577,10 @@ const emailGuest = async (template, to, vars) => {
  *   guests: EventParticipant rows / plain objects, or omit for every joined guest.
  *   values: extra {{variables}} on top of the event + guest ones.
  */
-const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null, skipEmail = false } = {}) => {
+const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null, guests = null, values = {}, link = null, skipEmail = false, data: extraData = {} } = {}) => {
+    // extraData: small string facts for the app's tap (e.g. agenda_date), sent
+    // in the push data and kept in the in-app row's meta.
+    const extra = Object.fromEntries(Object.entries(extraData || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]));
     const event = await Event.findByPk(ev?.id || eventId, { attributes: GUEST_EVENT_ATTRS, paranoid: false });
     if (!event) return { status: 'skipped', reason: 'event not found' };
 
@@ -631,10 +634,11 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
         done.add(cid);
         const title = renderPlaceholders(template.title, vars);
         const body = renderPlaceholders(template.content, vars);
+        let row = null;
         if (channels.includes('in_app')) {
-            const row = await notifications.notify(cid, {
+            row = await notifications.notify(cid, {
                 type: triggerKey, title, body, eventId: event.id, companyId, link: deepLink,
-                meta: { template_id: template.id, trigger_key: triggerKey },
+                meta: { template_id: template.id, trigger_key: triggerKey, ...extra },
             }).catch(() => null);
             if (row) inApp += 1;
         }
@@ -644,7 +648,8 @@ const sendGuestTemplate = async (triggerKey, { event: ev = null, eventId = null,
             try {
                 const r = await pushSender.sendToTokens(mine, {
                     title, body: oneLine(body), imageUrl: template.image_url || undefined, deepLink,
-                    data: { type: triggerKey, template_id: String(template.id), event_id: String(event.id) },
+                    // notification_id: the app marks the in-app copy read when the push is tapped.
+                    data: { type: triggerKey, template_id: String(template.id), event_id: String(event.id), ...(row ? { notification_id: String(row.id) } : {}), ...extra },
                 });
                 pushed += (r || []).filter((x) => x.ok).length;
             } catch (err) {

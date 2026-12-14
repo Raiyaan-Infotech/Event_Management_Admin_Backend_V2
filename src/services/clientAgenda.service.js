@@ -194,16 +194,23 @@ const normalise = (body, event, current = null) => {
 const AGENDA_NOTIFY_DELAY_MS = 60 * 1000;
 const pendingAgenda = new Map(); // eventId -> { timer, titles: Map(title -> time) }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const isoDay = (item) => (item.agenda_date ? String(item.agenda_date).slice(0, 10) : '');
+// "14 Dec 2026, 07:00 PM" — the date style of the other guest notices.
 const agendaWhen = (item) => {
-    const date = item.agenda_date ? String(item.agenda_date).slice(0, 10) : '';
-    const time = hhmm(item.start_time) || '';
-    return [date, time].filter(Boolean).join(' ');
+    const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay(item));
+    const date = d ? `${Number(d[3])} ${MONTHS[Number(d[2]) - 1]} ${d[1]}` : '';
+    const t = /^(\d{1,2}):(\d{2})/.exec(hhmm(item.start_time) || '');
+    const time = t ? `${String(Number(t[1]) % 12 || 12).padStart(2, '0')}:${t[2]} ${Number(t[1]) < 12 ? 'AM' : 'PM'}` : '';
+    return [date, time].filter(Boolean).join(', ');
 };
 
 const queueAgendaNotice = (eventId, item, action) => {
     const id = Number(eventId);
     if (!id) return;
-    const entry = pendingAgenda.get(id) || { timer: null, titles: new Map() };
+    const entry = pendingAgenda.get(id) || { timer: null, titles: new Map(), day: '' };
+    // The day the app's Agenda opens on: the last changed item's.
+    if (isoDay(item)) entry.day = isoDay(item);
     const label = action === 'removed' ? `${item.title} (removed)` : String(item.title || 'Agenda item');
     entry.titles.set(label, action === 'removed' ? '' : agendaWhen(item));
     if (entry.timer) clearTimeout(entry.timer);
@@ -215,6 +222,7 @@ const queueAgendaNotice = (eventId, item, action) => {
         require('./notificationTrigger.service').notifyGuests('agenda_updated', {
             eventId: id,
             values: { agenda_item: agendaItem, agenda_time: one ? entry.titles.get(titles[0]) : '' },
+            data: { agenda_date: entry.day },
         });
     }, AGENDA_NOTIFY_DELAY_MS);
     if (entry.timer.unref) entry.timer.unref();
