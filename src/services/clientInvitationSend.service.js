@@ -150,8 +150,9 @@ const buildTemplateEmail = (template, event, guest, message) => {
         qr_link: values.invitation_link,
         personal_message: renderInvite(message, values),
     };
-    const replyTo = EMAIL_RE.test(template.email_reply_to || '') ? template.email_reply_to
-        : (EMAIL_RE.test(event.contact_email || '') ? event.contact_email : '');
+    // Replies to an invitation go to the host (event contact email) first, else the template's reply-to.
+    const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email
+        : (EMAIL_RE.test(template.email_reply_to || '') ? template.email_reply_to : '');
     return {
         subject: templates.fillValues(template.email_subject, all, { blank: true }).replace(/\s+/g, ' ').trim() || event.name,
         html: templates.buildEmailHtml(template, all, { blank: true }),
