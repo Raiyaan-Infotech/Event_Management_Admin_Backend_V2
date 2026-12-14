@@ -26,7 +26,20 @@ const ApiError = require('../utils/apiError');
  * the guest has scanned the QR and become a participant of the event.
  */
 
-const CHANNELS = ['whatsapp', 'email'];
+const CHANNELS = ['whatsapp', 'email', 'in_app'];
+/*
+  Who an invitation goes to (Jamal, 2026-12-14):
+    guest       = NOT registered — no EventInvit app account on this mobile.
+                  Channels: WhatsApp, Email.
+    participant = REGISTERED — an app account exists on this mobile (from another
+                  event or their own sign-up), new to this event.
+                  Channels: Email, In App, WhatsApp.
+    both        = everyone picked. Channels: Email, In App, WhatsApp — In App
+                  reaches only the registered ones; the rest are skipped.
+*/
+const AUDIENCES = ['guest', 'participant', 'both'];
+const AUDIENCE_CHANNELS = { guest: ['whatsapp', 'email'], participant: ['email', 'in_app', 'whatsapp'], both: ['email', 'in_app', 'whatsapp'] };
+const CHANNEL_LABEL = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In App' };
 const STATUSES = ['recorded', 'scheduled', 'sent', 'delivered', 'failed'];
 const MAX_MESSAGE = 1000;
 
@@ -44,7 +57,7 @@ const ownEvent = async (clientId, rawId) => {
 
 const EVENT_ATTRS = ['id', 'name', 'host_one', 'host_two', 'start_date', 'start_time', 'end_date', 'end_time',
     'venue_name', 'venue_address', 'venue_landmark', 'venue_map_link', 'organizer', 'contact_phone',
-    'contact_email', 'invitation_image', 'event_category_id', 'qr_token'];
+    'contact_email', 'invitation_image', 'event_category_id', 'qr_token', 'company_id'];
 
 /* ── Email delivery (Jamal, 2026-12-09: "send by email … we have to do that") ── */
 
@@ -250,10 +263,61 @@ const deliverEmails = async (client, event, rows) => {
     return { sent: sentIds.length, failed: failed.length };
 };
 
+/**
+ * In App: the invitation into each registered guest's app — a row in their
+ * Notifications list (type invitation_send; a tap opens the event's
+ * Invitation page) and a push to their phones. Marks each row sent / failed.
+ * Their guest row is already stamped invited, so the event also appears in
+ * their My Events (joinInvitedEvents).
+ */
+const deliverInApp = async (event, rows, registered = null) => {
+    if (!rows.length) return { sent: 0, failed: 0 };
+    const guests = await Guest.findAll({
+        where: { id: { [Op.in]: rows.map((r) => r.guest_id) } },
+        attributes: ['id', 'name', 'email', 'mobile', 'whatsapp'],
+        paranoid: false,
+    });
+    const byId = new Map(guests.map((g) => [g.id, g]));
+    const accounts = registered || await registeredClients(guests);
+    const notifications = require('./clientNotification.service');
+    const pushSender = require('./pushSender.service');
+    const { ClientDeviceToken } = require('../models');
+    const clientIds = [...new Set(rows.map((r) => accounts.get(r.guest_id)).filter(Boolean))];
+    const tokens = clientIds.length
+        ? await ClientDeviceToken.findAll({ where: { website_client_id: { [Op.in]: clientIds }, is_active: 1 }, attributes: ['id', 'token', 'website_client_id'] })
+        : [];
+    const sentIds = [];
+    const failed = [];
+    const title = `You're invited — ${event.name}`;
+    for (const r of rows) {
+        const g = byId.get(r.guest_id);
+        const cid = g && accounts.get(g.id);
+        if (!cid) { failed.push({ id: r.id, reason: 'Guest has no EventInvit app account.' }); continue; }
+        const body = renderInvite(r.message, placeholderValues(event, g));
+        const row = await notifications.notify(cid, {
+            type: 'invitation_send', title, body, eventId: event.id, companyId: event.company_id ?? 1,
+            link: `/dashboard/events/${event.id}`, meta: { trigger_key: 'invitation_send', source: 'invitation_in_app' },
+        }).catch(() => null);
+        if (!row) { failed.push({ id: r.id, reason: 'Could not save the in-app notification.' }); continue; }
+        sentIds.push(r.id);
+        const mine = tokens.filter((t) => Number(t.website_client_id) === Number(cid));
+        if (mine.length) {
+            await pushSender.sendToTokens(mine, {
+                title, body: String(body).replace(/\s+/g, ' ').trim().slice(0, 240), deepLink: `/dashboard/events/${event.id}`,
+                data: { type: 'invitation_send', event_id: String(event.id), notification_id: String(row.id) },
+            }).catch(() => null);
+        }
+    }
+    const now = new Date();
+    if (sentIds.length) await InvitationSend.update({ status: 'sent', sent_at: now, failed_reason: null }, { where: { id: { [Op.in]: sentIds } } });
+    for (const f of failed) await InvitationSend.update({ status: 'failed', failed_reason: f.reason }, { where: { id: f.id } });
+    return { sent: sentIds.length, failed: failed.length };
+};
+
 /** Scheduler (every minute): email the scheduled invitations whose time has come. */
 const deliverDue = async () => {
     const due = await InvitationSend.findAll({
-        where: { channel: 'email', status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
+        where: { channel: { [Op.in]: ['email', 'in_app'] }, status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
         limit: 200,
         order: [['scheduled_at', 'ASC']],
     });
@@ -283,17 +347,53 @@ const deliverDue = async () => {
             continue;
         }
         const now = new Date();
-        await Guest.update(
-            { invited_at: now, invite_channels: ['email'], invite_message: String(list[0].message || '').slice(0, 1000) },
-            { where: { website_client_id: clientId, id: { [Op.in]: list.map((r) => r.guest_id) } } },
-        );
-        await deliverEmails(client, event, list);
+        for (const ch of ['email', 'in_app']) {
+            const part = list.filter((r) => r.channel === ch);
+            if (!part.length) continue;
+            await Guest.update(
+                { invited_at: now, invite_channels: [ch], invite_message: String(part[0].message || '').slice(0, 1000) },
+                { where: { website_client_id: clientId, id: { [Op.in]: part.map((r) => r.guest_id) } } },
+            );
+            if (ch === 'email') await deliverEmails(client, event, part);
+            else await deliverInApp(event, part);
+        }
     }
     return due.length;
 };
 
-/** Can this guest be reached on this channel? */
-const reachable = (g, channel) => (channel === 'email' ? Boolean(g.email) : Boolean(g.whatsapp || g.mobile));
+const last10 = (m) => String(m || '').replace(/\D/g, '').slice(-10);
+
+/**
+ * guest id -> the app account (website_clients.id) on the guest's mobile, for
+ * every guest that has one — "registered". Matched on the last 10 digits, like
+ * the join flow. One query for the whole list.
+ */
+const registeredClients = async (guests) => {
+    const byDigits = new Map();
+    for (const g of guests) {
+        const d = last10(g.mobile || g.whatsapp);
+        if (d.length >= 7) byDigits.set(d, [...(byDigits.get(d) || []), g.id]);
+    }
+    const out = new Map();
+    if (!byDigits.size) return out;
+    const { WebsiteClient } = require('../models');
+    const digits = [...byDigits.keys()];
+    const clients = await WebsiteClient.findAll({
+        where: {
+            is_active: 1,
+            [Op.and]: [sequelize.literal(`RIGHT(REGEXP_REPLACE(IFNULL(\`WebsiteClient\`.\`mobile\`, ''), '[^0-9]', ''), 10) IN (${digits.map((d) => sequelize.escape(d)).join(',')})`)],
+        },
+        attributes: ['id', 'mobile'],
+    });
+    for (const c of clients) for (const gid of byDigits.get(last10(c.mobile)) || []) out.set(gid, c.id);
+    return out;
+};
+
+/** Can this guest be reached on this channel? (`clientId`: their app account, for In App.) */
+const reachable = (g, channel, clientId = null) => (channel === 'email'
+    ? Boolean(g.email)
+    : channel === 'in_app' ? Boolean(clientId) : Boolean(g.whatsapp || g.mobile));
+const missingText = (channel) => (channel === 'email' ? 'an email address' : channel === 'in_app' ? 'an EventInvit app account' : 'a mobile number');
 
 /**
  * "Joined" per guest: a participant row of this event linked to the guest, or
@@ -326,6 +426,7 @@ const getAudience = async (client, { eventId } = {}) => {
             order: [['name', 'ASC']],
         }),
     ]);
+    const registered = await registeredClients(guests);
     const countByGroup = new Map();
     for (const g of guests) if (g.group_id) countByGroup.set(g.group_id, (countByGroup.get(g.group_id) || 0) + 1);
     const groupById = new Map(groups.map((g) => [g.id, g]));
@@ -343,6 +444,8 @@ const getAudience = async (client, { eventId } = {}) => {
             mobile: g.mobile,
             whatsapp: g.whatsapp,
             invited_at: g.invited_at,
+            // Has an EventInvit app account = "Participant (Registered)".
+            registered: registered.has(g.id),
             group: g.group_id && groupById.get(g.group_id)
                 ? { id: g.group_id, name: groupById.get(g.group_id).name, color: groupById.get(g.group_id).color }
                 : null,
@@ -350,23 +453,35 @@ const getAudience = async (client, { eventId } = {}) => {
         // Email goes out for real (SES); WhatsApp is still only recorded.
         delivery_connected: false,
         email_connected: true,
+        audience_channels: AUDIENCE_CHANNELS,
     };
 };
 
 /* ── Step 3: send (= record) ───────────────────────────────────────────── */
 
+/**
+ * Several channels in one send (Jamal, 2026-12-14: "channel has to be multiple
+ * click"). `channels: ['email', 'in_app', 'whatsapp']` (or the old single
+ * `channel`). One row per guest per channel, all under one batch_key; each
+ * channel reaches only the guests it can (email address / app account /
+ * mobile). Email and In App go out now; WhatsApp is recorded.
+ */
 const send = async (client, body = {}) => {
     const event = await ownEvent(client.id, body.event_id);
 
-    const channel = String(body.channel || '').toLowerCase();
-    if (!CHANNELS.includes(channel)) throw ApiError.badRequest('Choose WhatsApp or Email.');
+    const audience = AUDIENCES.includes(String(body.audience || '').toLowerCase()) ? String(body.audience).toLowerCase() : 'both';
+    const asked = Array.isArray(body.channels) ? body.channels : [body.channel];
+    const channels = [...new Set(asked.map((c) => String(c || '').toLowerCase()).filter(Boolean))];
+    if (!channels.length || channels.some((c) => !CHANNELS.includes(c))) throw ApiError.badRequest('Choose at least one sharing channel.');
+    const notAllowed = channels.find((c) => !AUDIENCE_CHANNELS[audience].includes(c));
+    if (notAllowed) throw ApiError.badRequest(`${CHANNEL_LABEL[notAllowed]} is not available for guests who are not registered in the app.`);
 
     const message = String(body.message || '').trim();
     if (!message) throw ApiError.badRequest('Please write the invitation message.');
     if (message.length > MAX_MESSAGE) throw ApiError.badRequest(`The message can be at most ${MAX_MESSAGE} characters.`);
 
     const subject = String(body.subject || '').trim().slice(0, 255) || null;
-    if (channel === 'email' && !subject) throw ApiError.badRequest('Please enter the email subject.');
+    if (channels.includes('email') && !subject) throw ApiError.badRequest('Please enter the email subject.');
 
     let scheduledAt = null;
     if (body.scheduled_at) {
@@ -389,12 +504,17 @@ const send = async (client, body = {}) => {
         attributes: ['id', 'name', 'email', 'mobile', 'whatsapp'],
     });
 
-    const eligible = picked.filter((g) => reachable(g, channel));
-    const skipped = picked.length - eligible.length;
-    if (!eligible.length) {
-        throw ApiError.badRequest(picked.length
-            ? `None of the ${picked.length} selected guests has ${channel === 'email' ? 'an email address' : 'a mobile number'}.`
-            : 'No guests match that selection.');
+    const registered = await registeredClients(picked);
+    const inAudience = picked.filter((g) => audience === 'both'
+        || (audience === 'participant' ? registered.has(g.id) : !registered.has(g.id)));
+    const perChannel = channels.map((ch) => ({ ch, guests: inAudience.filter((g) => reachable(g, ch, registered.get(g.id))) }));
+    const reachedIds = new Set(perChannel.flatMap((p) => p.guests.map((g) => g.id)));
+    if (!reachedIds.size) {
+        throw ApiError.badRequest(!picked.length
+            ? 'No guests match that selection.'
+            : !inAudience.length
+                ? `None of the selected guests is ${audience === 'participant' ? 'registered in the app' : 'a new (not registered) guest'}.`
+                : `None of the selected guests can be reached on ${channels.map((c) => CHANNEL_LABEL[c]).join(' / ')}.`);
     }
 
     const now = new Date();
@@ -402,44 +522,61 @@ const send = async (client, body = {}) => {
     const status = scheduledAt ? 'scheduled' : 'recorded';
 
     const rows = await sequelize.transaction(async (t) => {
-        const created = await InvitationSend.bulkCreate(eligible.map((g) => ({
+        const created = await InvitationSend.bulkCreate(perChannel.flatMap(({ ch, guests }) => guests.map((g) => ({
             website_client_id: client.id,
             event_id: event.id,
             guest_id: g.id,
             batch_key: batchKey,
-            channel,
-            subject,
+            channel: ch,
+            subject: ch === 'email' ? subject : null,
             message,
             status,
             scheduled_at: scheduledAt,
             sent_at: scheduledAt ? null : now,
-        })), { transaction: t });
+        }))), { transaction: t });
 
         // Stamped now only when it goes now — a scheduled invite has not reached anybody yet.
         if (!scheduledAt) {
             await Guest.update(
-                { invited_at: now, invite_channels: [channel], invite_message: message.slice(0, 1000) },
-                { where: { website_client_id: client.id, id: { [Op.in]: eligible.map((g) => g.id) } }, transaction: t },
+                { invited_at: now, invite_channels: channels, invite_message: message.slice(0, 1000) },
+                { where: { website_client_id: client.id, id: { [Op.in]: [...reachedIds] } }, transaction: t },
             );
         }
         return created;
     });
 
-    // Email now = really sent; WhatsApp stays `recorded` until a provider is connected.
-    let outcome = null;
-    if (channel === 'email' && !scheduledAt) outcome = await deliverEmails(client, event, rows);
+    // Email / In App now = really sent; WhatsApp stays `recorded` until a provider is connected.
+    const byChannel = {};
+    for (const { ch, guests } of perChannel) {
+        const mine = rows.filter((r) => r.channel === ch);
+        let outcome = null;
+        if (!scheduledAt && mine.length && ch === 'email') outcome = await deliverEmails(client, event, mine);
+        if (!scheduledAt && mine.length && ch === 'in_app') outcome = await deliverInApp(event, mine, registered);
+        byChannel[ch] = {
+            recipients: guests.length,
+            delivered: outcome ? outcome.sent : 0,
+            failed: outcome ? outcome.failed : 0,
+            skipped: picked.length - guests.length,
+        };
+    }
+    const delivered = Object.values(byChannel).reduce((n, c) => n + c.delivered, 0);
+    const failed = Object.values(byChannel).reduce((n, c) => n + c.failed, 0);
+    const realChannels = channels.filter((c) => c !== 'whatsapp');
 
     return {
         batch_key: batchKey,
-        channel,
-        status: outcome ? (outcome.sent ? 'sent' : 'failed') : status,
-        recipients: eligible.length,
-        delivered: outcome ? outcome.sent : 0,
-        failed: outcome ? outcome.failed : 0,
-        skipped,
+        channel: channels[0],
+        channels,
+        by_channel: byChannel,
+        status: scheduledAt ? 'scheduled' : realChannels.length && !delivered && failed ? 'failed' : realChannels.length ? 'sent' : 'recorded',
+        recipients: reachedIds.size,
+        delivered,
+        failed,
+        skipped: picked.length - reachedIds.size,
         scheduled_at: scheduledAt,
         sent_at: scheduledAt ? null : now,
-        delivery_connected: channel === 'email',
+        audience,
+        delivery_connected: realChannels.length > 0,
     };
 };
 
@@ -531,6 +668,7 @@ const stats = async (clientId, eventId) => {
                 SUM(s.status = 'failed') AS failed,
                 SUM(s.channel = 'whatsapp') AS whatsapp,
                 SUM(s.channel = 'email') AS email,
+                SUM(s.channel = 'in_app') AS in_app,
                 COUNT(DISTINCT s.guest_id) AS guests
            FROM invitation_sends s
           WHERE s.website_client_id = :clientId AND s.event_id = :eventId AND s.deleted_at IS NULL`,
@@ -554,7 +692,7 @@ const stats = async (clientId, eventId) => {
         failed: n(totals.failed),
         guests: n(totals.guests),
         joined: n(joined.n),
-        by_channel: { whatsapp: n(totals.whatsapp), email: n(totals.email) },
+        by_channel: { whatsapp: n(totals.whatsapp), email: n(totals.email), in_app: n(totals.in_app) },
     };
 };
 
@@ -574,8 +712,9 @@ const resend = async (client, id) => {
         attributes: ['id', 'email', 'mobile', 'whatsapp'],
     });
     if (!guest) throw ApiError.badRequest('That guest has been removed.');
-    if (!reachable(guest, row.channel)) {
-        throw ApiError.badRequest(`This guest has no ${row.channel === 'email' ? 'email address' : 'mobile number'} any more.`);
+    const account = row.channel === 'in_app' ? (await registeredClients([guest])).get(guest.id) : null;
+    if (!reachable(guest, row.channel, account)) {
+        throw ApiError.badRequest(`This guest has no ${missingText(row.channel).replace(/^an? /, '')} any more.`);
     }
     const now = new Date();
     const created = await sequelize.transaction(async (t) => {
@@ -593,12 +732,13 @@ const resend = async (client, id) => {
         await Guest.update({ invited_at: now }, { where: { id: guest.id }, transaction: t });
         return r;
     });
-    if (created.channel === 'email') {
+    if (created.channel === 'email' || created.channel === 'in_app') {
         const event = await ownEvent(client.id, row.event_id);
-        await deliverEmails(client, event, [created]);
+        if (created.channel === 'email') await deliverEmails(client, event, [created]);
+        else await deliverInApp(event, [created], new Map([[guest.id, account]]));
         await created.reload();
     }
-    return { id: created.id, status: created.status, sent_at: created.sent_at, failed_reason: created.failed_reason || null, delivery_connected: created.channel === 'email' };
+    return { id: created.id, status: created.status, sent_at: created.sent_at, failed_reason: created.failed_reason || null, delivery_connected: created.channel !== 'whatsapp' };
 };
 
 /** Remove Recipient: the row leaves the list (soft delete). The guest is untouched. */
