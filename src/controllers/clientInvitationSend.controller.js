@@ -34,7 +34,7 @@ const list = asyncHandler(async (req, res) => {
 
 const resend = asyncHandler(async (req, res) => {
     const data = await service.resend(req.websiteClient, req.params.id);
-    return ApiResponse.success(res, data, data.status === 'sent' ? 'Invitation emailed again' : data.status === 'failed' ? 'Could not send the email' : 'Invitation saved again');
+    return ApiResponse.success(res, data, data.status === 'sent' ? 'Invitation sent again' : data.status === 'failed' ? `Could not send it: ${data.failed_reason || 'unknown reason'}` : 'Invitation saved again');
 });
 
 const remove = asyncHandler(async (req, res) => {
@@ -42,4 +42,29 @@ const remove = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, data, 'Recipient removed');
 });
 
-module.exports = { audience, send, list, resend, remove };
+/* ── Invitation History (one row per send) ── */
+
+const campaigns = asyncHandler(async (req, res) => {
+    const data = await service.campaigns(req.websiteClient, req.query);
+    return ApiResponse.success(res, data, 'Invitation history retrieved');
+});
+
+const campaign = asyncHandler(async (req, res) => {
+    const data = await service.campaign(req.websiteClient, req.params.key);
+    return ApiResponse.success(res, data, 'Invitation retrieved');
+});
+
+const resendCampaign = asyncHandler(async (req, res) => {
+    const data = await service.resendCampaign(req.websiteClient, req.params.key);
+    const s = (n) => `${n} guest${n === 1 ? '' : 's'}`;
+    return ApiResponse.success(res, data, data.delivered
+        ? `Invitation sent again to ${s(data.delivered)}${data.failed ? ` (${data.failed} could not be reached)` : ''}`
+        : `Could not send it again: ${data.reasons[0] || 'no guest could be reached'}`);
+});
+
+const removeCampaign = asyncHandler(async (req, res) => {
+    const data = await service.removeCampaign(req.websiteClient, req.params.key);
+    return ApiResponse.success(res, data, 'Invitation deleted');
+});
+
+module.exports = { audience, send, list, resend, remove, campaigns, campaign, resendCampaign, removeCampaign };

@@ -43,6 +43,7 @@ const AUDIENCE_CHANNELS = { guest: ['whatsapp', 'email'], participant: ['email',
 const CHANNEL_LABEL = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In App', push: 'Push Notification' };
 /** Where a tap on an In App / Push invitation opens in the app (notification_destination.dart). */
 const DESTINATIONS = ['event_details', 'invitation', 'rsvp', 'event_home'];
+const CHANNEL_SHORT = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In-App', push: 'Push' };
 const MAX_PUSH = 240;
 const STATUSES = ['recorded', 'scheduled', 'sent', 'delivered', 'failed'];
 const MAX_MESSAGE = 1000;
@@ -78,6 +79,13 @@ const prettyTime = (t) => {
     const h = Number(m[1]);
     return `${String(h % 12 || 12).padStart(2, '0')}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
 };
+/** A send with no name (old sends, or the field left empty): "Email Invitation – 15 Dec 2026". */
+const autoCampaignName = (channel, when, timezone = null) => {
+    let ymd;
+    try { ymd = new Date(when).toLocaleDateString('en-CA', { timeZone: timezone || 'Asia/Kolkata' }); } catch { ymd = new Date(when).toISOString(); }
+    return `${CHANNEL_SHORT[channel] || 'Invitation'} Invitation – ${prettyDate(ymd)}`;
+};
+
 const portalUrl = () => require('./notificationEmail.service').portalUrl();
 const inviteLink = (event) => (event.qr_token ? `${portalUrl()}/e/${event.qr_token}` : '');
 const eventCode = (event) => {
@@ -249,6 +257,9 @@ const buildInviteEmail = (event, guest, subject, message) => {
     };
 };
 
+/** Opened / Clicked for Invitation History (lazy: the service loads models). */
+const tracking = () => require('./invitationTracking.service');
+
 const FROM_ADDRESS = () => process.env.INVITATION_FROM_EMAIL || 'invitations@eventinvit.in';
 
 /**
@@ -319,13 +330,13 @@ const deliverEmails = async (client, event, rows, appGuestIds = new Set()) => {
                 if (useTemplate) {
                     const t = buildTemplateEmail(template, event, g, r.message, r.subject);
                     await emailSender.sendDirect({
-                        to: g.email, subject: t.subject, body: t.html,
+                        to: g.email, subject: t.subject, body: tracking().instrumentEmail(t.html, r.id),
                         fromName: t.fromName, fromAddress: t.fromAddress, replyTo: t.replyTo,
                     });
                 } else {
                     const mail = buildInviteEmail(event, g, r.subject || event.name, r.message);
                     await emailSender.sendDirect({
-                        to: g.email, subject: mail.subject, body: mail.html,
+                        to: g.email, subject: mail.subject, body: tracking().instrumentEmail(mail.html, r.id),
                         fromName: mail.fromName, fromAddress: FROM_ADDRESS(), replyTo: mail.replyTo,
                     });
                 }
@@ -442,6 +453,8 @@ const deliverInApp = async (event, rows, registered = null) => {
                 image: imageFor(event, p.image),
                 button_label: p.button_label || null,
                 destination: p.destination || 'invitation',
+                // Read = opened, button = clicked (Invitation History).
+                track: tracking().tokenFor(r.id),
             },
         }).catch(() => null);
         if (!row) { failed.push({ id: r.id, reason: 'Could not save the in-app notification.' }); continue; }
@@ -481,7 +494,7 @@ const deliverPush = async (event, rows, registered = null) => {
             body: fillLine(r.message, values).slice(0, MAX_PUSH),
             imageUrl: imageFor(event, p.image) || undefined,
             deepLink: destinationPath(event, destination),
-            data: { type: 'invitation_send', event_id: String(event.id), destination },
+            data: { type: 'invitation_send', event_id: String(event.id), destination, track: tracking().tokenFor(r.id) },
             options: { silent: p.sound === false, ...(p.badge === false ? {} : { badge_mode: 'set', badge_value: 1 }) },
         }).catch((e) => [{ ok: false, reason: e.message }]);
         if (results.some((x) => x.ok)) sentIds.push(r.id);
@@ -686,6 +699,9 @@ const cleanPayload = (channel, raw, timezone) => {
  * channel reaches only the guests it can (email address / app account /
  * mobile). Email and In App go out now; WhatsApp is recorded.
  */
+/** The asked-for send time, for the auto name only (checked properly below). */
+const scheduledAtRaw = (body) => { const d = body.scheduled_at ? new Date(body.scheduled_at) : null; return d && !Number.isNaN(d.getTime()) ? d : null; };
+
 const send = async (client, body = {}) => {
     const event = await ownEvent(client.id, body.event_id);
 
@@ -721,6 +737,8 @@ const send = async (client, body = {}) => {
     const templateCode = String(body.template_code || '').trim().slice(0, 60) || null;
 
     const subject = String(body.subject || '').trim().slice(0, 255) || null;
+    const campaignName = String(body.campaign_name || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+        || autoCampaignName(channels[0], scheduledAtRaw(body) || new Date(), timezone);
     if (channels.includes('email') && !subject) throw ApiError.badRequest('Please enter the email subject.');
 
     let scheduledAt = null;
@@ -767,6 +785,7 @@ const send = async (client, body = {}) => {
             event_id: event.id,
             guest_id: g.id,
             batch_key: batchKey,
+            campaign_name: campaignName,
             channel: ch,
             subject: ch === 'email' ? subject : null,
             message: messageFor[ch],
@@ -812,6 +831,8 @@ const send = async (client, body = {}) => {
 
     return {
         batch_key: batchKey,
+        campaign_key: `${batchKey}.${channels[0]}`,
+        campaign_name: campaignName,
         channel: channels[0],
         channels,
         by_channel: byChannel,
@@ -832,11 +853,17 @@ const send = async (client, body = {}) => {
 const list = async (client, query = {}) => {
     const event = await ownEvent(client.id, query.event_id);
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(query.limit) || 10));
+    // Export Report asks for the whole campaign at once.
+    const limit = query.all === '1' || query.all === 'true' ? 5000 : Math.min(100, Math.max(1, Number(query.limit) || 10));
 
     const where = { website_client_id: client.id, event_id: event.id };
     if (CHANNELS.includes(query.channel)) where.channel = query.channel;
     if (STATUSES.includes(query.status)) where.status = query.status;
+    // View Details: one campaign (batch + channel).
+    const campaign = parseCampaignKey(query.campaign);
+    if (campaign) { where.batch_key = campaign.batch; where.channel = campaign.channel; }
+    if (query.opened === 'yes') where.opened_at = { [Op.ne]: null };
+    if (query.opened === 'no') where.opened_at = null;
 
     const search = String(query.search || '').trim();
     if (search) {
@@ -887,6 +914,7 @@ const list = async (client, query = {}) => {
                 sent_at: r.sent_at,
                 delivered_at: r.delivered_at,
                 opened_at: r.opened_at,
+                clicked_at: r.clicked_at,
                 failed_reason: r.failed_reason,
                 created_at: r.created_at,
                 guest: g
@@ -901,7 +929,7 @@ const list = async (client, query = {}) => {
             };
         }),
         pagination: { page, limit, totalItems: count, totalPages: Math.max(1, Math.ceil(count / limit)) },
-        stats: await stats(client.id, event.id),
+        stats: campaign ? null : await stats(client.id, event.id),
         delivery_connected: false,
     };
 };
@@ -954,9 +982,31 @@ const ownRow = async (clientId, id) => {
     return row;
 };
 
-/** Resend Invitation: a new row for the same guest, channel and message, now. */
+/**
+ * Delivers rows again, in place (Invitation History, 2026-12-15): the guest
+ * stays ONE row of their campaign, so the campaign's counts stay true.
+ * Rows are first put back to `recorded`; each deliverer then marks sent / failed.
+ */
+const redeliver = async (client, event, rows) => {
+    if (!rows.length) return { sent: 0, failed: 0, reasons: [] };
+    const now = new Date();
+    await InvitationSend.update(
+        { status: 'recorded', failed_reason: null, sent_at: now },
+        { where: { id: { [Op.in]: rows.map((r) => r.id) } } },
+    );
+    await Guest.update({ invited_at: now }, { where: { website_client_id: client.id, id: { [Op.in]: rows.map((r) => r.guest_id) } } });
+    const ch = rows[0].channel;
+    if (ch === 'email') return deliverEmails(client, event, rows);
+    if (ch === 'in_app') return deliverInApp(event, rows);
+    if (ch === 'push') return deliverPush(event, rows);
+    return { sent: 0, failed: 0, reasons: [] };
+};
+
+/** Resend Invitation (one guest, View Details): the same row, delivered again now. */
 const resend = async (client, id) => {
     const row = await ownRow(client.id, id);
+    if (row.status === 'scheduled') throw ApiError.badRequest('This invitation has not gone out yet — it is scheduled.');
+    if (row.channel === 'whatsapp') throw ApiError.badRequest('WhatsApp is not connected yet.');
     const guest = await Guest.findOne({
         where: { id: row.guest_id, website_client_id: client.id },
         attributes: ['id', 'email', 'mobile', 'whatsapp'],
@@ -966,32 +1016,10 @@ const resend = async (client, id) => {
     if (!reachable(guest, row.channel, account)) {
         throw ApiError.badRequest(`This guest has no ${missingText(row.channel).replace(/^an? /, '')} any more.`);
     }
-    const now = new Date();
-    const created = await sequelize.transaction(async (t) => {
-        const r = await InvitationSend.create({
-            website_client_id: client.id,
-            event_id: row.event_id,
-            guest_id: row.guest_id,
-            batch_key: crypto.randomBytes(12).toString('hex'),
-            channel: row.channel,
-            subject: row.subject,
-            message: row.message,
-            payload: row.payload,
-            template_code: row.template_code,
-            status: 'recorded',
-            sent_at: now,
-        }, { transaction: t });
-        await Guest.update({ invited_at: now }, { where: { id: guest.id }, transaction: t });
-        return r;
-    });
-    if (created.channel !== 'whatsapp') {
-        const event = await ownEvent(client.id, row.event_id);
-        if (created.channel === 'email') await deliverEmails(client, event, [created]);
-        else if (created.channel === 'in_app') await deliverInApp(event, [created], new Map([[guest.id, account]]));
-        else await deliverPush(event, [created], new Map([[guest.id, account]]));
-        await created.reload();
-    }
-    return { id: created.id, status: created.status, sent_at: created.sent_at, failed_reason: created.failed_reason || null, delivery_connected: created.channel !== 'whatsapp' };
+    const event = await ownEvent(client.id, row.event_id);
+    await redeliver(client, event, [row]);
+    await row.reload();
+    return { id: row.id, status: row.status, sent_at: row.sent_at, failed_reason: row.failed_reason || null, delivery_connected: true };
 };
 
 /** Remove Recipient: the row leaves the list (soft delete). The guest is untouched. */
@@ -1001,4 +1029,182 @@ const remove = async (client, id) => {
     return { id: row.id };
 };
 
-module.exports = { getAudience, send, list, resend, remove, deliverDue, renderInvite, placeholderValues, CHANNELS, STATUSES };
+/* ── Invitation History (design 00, 2026-12-15): one row per send ───────── */
+
+/** A campaign = one batch on one channel: "<batch_key>.<channel>". */
+const parseCampaignKey = (key) => {
+    const m = /^([a-f0-9]{8,40})\.(whatsapp|email|in_app|push)$/.exec(String(key || ''));
+    return m ? { batch: m[1], channel: m[2] } : null;
+};
+
+const CAMPAIGN_STATUSES = ['completed', 'scheduled', 'sending', 'failed', 'recorded'];
+const RANGES = { today: 0, '7d': 7, '30d': 30, '90d': 90 };
+
+/** Completed / Scheduled / Sending / Failed / Recorded (WhatsApp, not connected) — from the row counts. */
+const campaignStatusSql = `CASE
+    WHEN SUM(s.status = 'scheduled') = COUNT(*) THEN 'scheduled'
+    WHEN SUM(s.status = 'failed') = COUNT(*) THEN 'failed'
+    WHEN MAX(s.channel) = 'whatsapp' THEN 'recorded'
+    WHEN SUM(s.status IN ('scheduled','recorded')) > 0 THEN 'sending'
+    ELSE 'completed' END`;
+
+/** The guest answered the RSVP after this row went out (portal board, or in the app). */
+const rsvpAfterSql = `(
+    (g.rsvp_responded_at IS NOT NULL AND g.rsvp_responded_at >= COALESCE(s.sent_at, s.created_at))
+    OR EXISTS (SELECT 1 FROM event_participants ep
+                WHERE ep.guest_id = s.guest_id AND ep.event_id = s.event_id AND ep.deleted_at IS NULL
+                  AND ep.rsvp_status IS NOT NULL AND ep.rsvp_status <> 'no_response'
+                  AND COALESCE(ep.responded_at, ep.created_at) >= COALESCE(s.sent_at, s.created_at)))`;
+
+const campaignShape = (r) => {
+    const n = (v) => Number(v) || 0;
+    const sentOn = r.status === 'scheduled' ? r.scheduled_at : r.sent_on;
+    return {
+        key: `${r.batch_key}.${r.channel}`,
+        batch_key: r.batch_key,
+        name: r.name || autoCampaignName(r.channel, r.sent_on || r.created_at),
+        channel: r.channel,
+        template_code: r.template_code || null,
+        subject: r.subject || null,
+        status: r.status,
+        sent_on: sentOn,
+        scheduled_at: r.scheduled_at,
+        recipients: n(r.recipients),
+        delivered: n(r.delivered),
+        opened: n(r.opened),
+        clicked: n(r.clicked),
+        rsvp: n(r.rsvp),
+        failed: n(r.failed),
+        created_at: r.created_at,
+    };
+};
+
+const campaignSelect = `SELECT s.batch_key, s.channel,
+        MAX(s.campaign_name) AS name, MAX(s.template_code) AS template_code, MAX(s.subject) AS subject,
+        MIN(s.created_at) AS created_at, MIN(COALESCE(s.sent_at, s.scheduled_at, s.created_at)) AS sent_on,
+        MIN(s.scheduled_at) AS scheduled_at,
+        COUNT(*) AS recipients,
+        SUM(s.status IN ('sent','delivered')) AS delivered,
+        SUM(s.opened_at IS NOT NULL) AS opened,
+        SUM(s.clicked_at IS NOT NULL) AS clicked,
+        SUM(s.status = 'failed') AS failed,
+        SUM(${rsvpAfterSql}) AS rsvp,
+        ${campaignStatusSql} AS status
+   FROM invitation_sends s
+   LEFT JOIN guests g ON g.id = s.guest_id`;
+
+/**
+ * GET /client/invitation-sends/campaigns — the Invitation History table, its
+ * five cards, the channel tabs and the Template filter.
+ * Filters: channel, status, template, range (today | 7d | 30d | 90d), search (name or template).
+ */
+const campaigns = async (client, query = {}) => {
+    const event = await ownEvent(client.id, query.event_id);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+    const rep = { clientId: client.id, eventId: event.id };
+
+    const where = ['s.website_client_id = :clientId', 's.event_id = :eventId', 's.deleted_at IS NULL'];
+    if (CHANNELS.includes(query.channel)) { where.push('s.channel = :channel'); rep.channel = query.channel; }
+    if (query.template) { where.push('s.template_code = :template'); rep.template = String(query.template).slice(0, 60); }
+    if (query.range in RANGES) {
+        const from = new Date();
+        from.setHours(0, 0, 0, 0);
+        from.setDate(from.getDate() - RANGES[query.range]);
+        where.push('COALESCE(s.sent_at, s.scheduled_at, s.created_at) >= :from');
+        rep.from = from;
+    }
+    const having = [];
+    if (CAMPAIGN_STATUSES.includes(query.status)) { having.push('status = :status'); rep.status = query.status; }
+    const search = String(query.search || '').trim();
+    if (search) { having.push('(name LIKE :like OR template_code LIKE :like)'); rep.like = `%${search}%`; }
+
+    const grouped = `${campaignSelect}
+        WHERE ${where.join(' AND ')}
+        GROUP BY s.batch_key, s.channel
+        ${having.length ? `HAVING ${having.join(' AND ')}` : ''}`;
+
+    const allWhere = 's.website_client_id = :clientId AND s.event_id = :eventId AND s.deleted_at IS NULL';
+    const [[rows], [[count]], [tabs], [[totals]], [templates]] = await Promise.all([
+        sequelize.query(`${grouped} ORDER BY sent_on DESC, created_at DESC LIMIT :limit OFFSET :offset`,
+            { replacements: { ...rep, limit, offset: (page - 1) * limit } }),
+        sequelize.query(`SELECT COUNT(*) AS n FROM (${grouped}) t`, { replacements: rep }),
+        sequelize.query(`SELECT channel, COUNT(DISTINCT batch_key) AS n FROM invitation_sends s WHERE ${allWhere} GROUP BY channel`, { replacements: rep }),
+        sequelize.query(`SELECT COUNT(*) AS campaigns, SUM(recipients) AS recipients, SUM(delivered) AS delivered,
+                SUM(opened) AS opened, SUM(clicked) AS clicked, SUM(rsvp) AS rsvp
+              FROM (${campaignSelect} WHERE ${allWhere} GROUP BY s.batch_key, s.channel) t`, { replacements: rep }),
+        sequelize.query(`SELECT DISTINCT template_code FROM invitation_sends s WHERE ${allWhere} AND template_code IS NOT NULL`, { replacements: rep }),
+    ]);
+    const n = (v) => Number(v) || 0;
+    const byChannel = { email: 0, whatsapp: 0, in_app: 0, push: 0 };
+    for (const t of tabs) byChannel[t.channel] = n(t.n);
+    const total = n(count.n);
+    return {
+        rows: rows.map(campaignShape),
+        pagination: { page, limit, totalItems: total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+        stats: {
+            campaigns: n(totals.campaigns),
+            recipients: n(totals.recipients),
+            delivered: n(totals.delivered),
+            opened: n(totals.opened),
+            clicked: n(totals.clicked),
+            rsvp: n(totals.rsvp),
+            by_channel: byChannel,
+        },
+        templates: templates.map((t) => t.template_code),
+    };
+};
+
+const ownCampaign = async (clientId, key) => {
+    const c = parseCampaignKey(key);
+    if (!c) throw ApiError.notFound('Invitation not found.');
+    const rows = await InvitationSend.findAll({
+        where: { website_client_id: clientId, batch_key: c.batch, channel: c.channel },
+        order: [['id', 'ASC']],
+    });
+    if (!rows.length) throw ApiError.notFound('Invitation not found.');
+    return { ...c, rows };
+};
+
+/** GET /campaigns/:key — one campaign: its counts and everything Edit & Send Again needs. */
+const campaign = async (client, key) => {
+    const { batch, channel, rows } = await ownCampaign(client.id, key);
+    const [[summary]] = await sequelize.query(
+        `${campaignSelect} WHERE s.website_client_id = :clientId AND s.batch_key = :batch AND s.channel = :channel AND s.deleted_at IS NULL
+          GROUP BY s.batch_key, s.channel`,
+        { replacements: { clientId: client.id, batch, channel } },
+    );
+    const first = rows[0];
+    return {
+        ...campaignShape(summary),
+        event_id: first.event_id,
+        message: first.message,
+        payload: first.payload || null,
+        timezone: first.payload?.timezone || null,
+        guest_ids: [...new Set(rows.map((r) => r.guest_id))],
+    };
+};
+
+/** Resend Invitation (whole campaign): to every guest who has not opened it yet, failed ones included. */
+const resendCampaign = async (client, key) => {
+    const { channel, rows } = await ownCampaign(client.id, key);
+    if (channel === 'whatsapp') throw ApiError.badRequest('WhatsApp is not connected yet.');
+    if (rows.every((r) => r.status === 'scheduled')) throw ApiError.badRequest('This invitation has not gone out yet — it is scheduled.');
+    const todo = rows.filter((r) => r.status !== 'scheduled' && r.status !== 'recorded' && !r.opened_at);
+    if (!todo.length) throw ApiError.badRequest('Every guest has already opened this invitation.');
+    const event = await ownEvent(client.id, rows[0].event_id);
+    const out = await redeliver(client, event, todo);
+    return { recipients: todo.length, delivered: out.sent, failed: out.failed, reasons: out.reasons || [] };
+};
+
+/** Delete (whole campaign): its rows leave the history; a scheduled one is cancelled. Guests untouched. */
+const removeCampaign = async (client, key) => {
+    const { batch, channel, rows } = await ownCampaign(client.id, key);
+    await InvitationSend.destroy({ where: { website_client_id: client.id, batch_key: batch, channel } });
+    return { key, removed: rows.length };
+};
+
+module.exports = {
+    getAudience, send, list, resend, remove, deliverDue, renderInvite, placeholderValues,
+    campaigns, campaign, resendCampaign, removeCampaign, CHANNELS, STATUSES,
+};

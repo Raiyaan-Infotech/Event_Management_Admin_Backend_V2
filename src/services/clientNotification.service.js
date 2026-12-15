@@ -431,6 +431,13 @@ const markRead = async (clientId, id, read = true) => {
     // has since undone.
     row.read_at = read ? new Date() : null;
     await row.save();
+    // An In App invitation read = "Opened" in the host's Invitation History.
+    let meta = row.meta || {};
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = {}; } }
+    if (read && meta.source === 'invitation_in_app' && meta.track) {
+        const tracking = require('./invitationTracking.service');
+        await tracking.markOpened(tracking.idFromToken(meta.track)).catch(() => {});
+    }
     return shape(row);
 };
 

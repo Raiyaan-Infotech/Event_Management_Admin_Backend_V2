@@ -15,6 +15,12 @@ const guestRegistrationController = require('../controllers/guestRegistration.co
 // ── Company website builder: host-addressed public read model ───────────────
 // Consumed by the standalone public site app, which knows the visitor's Host
 // but has no company id to send.
+// Invitation History tracking (2026-12-15): email open picture, email link clicks, app open / tap.
+const inviteTrack = require('../controllers/invitationTracking.controller');
+router.get('/invite-track/o/:token', inviteTrack.open);
+router.get('/invite-track/c/:token', inviteTrack.click);
+router.post('/invite-track', inviteTrack.report);
+
 router.get('/site/resolve', resolvePublicSite);
 router.get('/site/bundle', getPublicSiteBundle);
 

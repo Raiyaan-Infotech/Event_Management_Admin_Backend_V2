@@ -15,6 +15,8 @@ module.exports = (sequelize) => {
         event_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
         guest_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false },
         batch_key: { type: DataTypes.STRING(40), allowNull: false },
+        /** Invitation History: the send's name (Review step), the same on every row of a batch. */
+        campaign_name: { type: DataTypes.STRING(120), allowNull: true },
         channel: { type: DataTypes.STRING(20), allowNull: false },
         subject: { type: DataTypes.STRING(255), allowNull: true },
         message: { type: DataTypes.TEXT, allowNull: false },
@@ -22,7 +24,10 @@ module.exports = (sequelize) => {
         scheduled_at: { type: DataTypes.DATE, allowNull: true },
         sent_at: { type: DataTypes.DATE, allowNull: true },
         delivered_at: { type: DataTypes.DATE, allowNull: true },
+        /** Email: tracking pixel. In App: guest read it. Push: guest tapped it. */
         opened_at: { type: DataTypes.DATE, allowNull: true },
+        /** Email: a link clicked. In App: the button tapped. Push: tapped (= opened). */
+        clicked_at: { type: DataTypes.DATE, allowNull: true },
         failed_reason: { type: DataTypes.STRING(255), allowNull: true },
         /**
          * Send Invitation redesign (2026-12-15): the channel's extra fields —

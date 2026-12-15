@@ -545,6 +545,10 @@ router.get('/messages/:id', messageController.getById);
  */
 const invitationSendController = require('../controllers/clientInvitationSend.controller');
 router.get('/invitation-sends/audience', invitationSendController.audience);
+router.get('/invitation-sends/campaigns', invitationSendController.campaigns);
+router.get('/invitation-sends/campaigns/:key', invitationSendController.campaign);
+router.post('/invitation-sends/campaigns/:key/resend', invitationSendController.resendCampaign);
+router.delete('/invitation-sends/campaigns/:key', invitationSendController.removeCampaign);
 router.get('/invitation-sends', invitationSendController.list);
 router.post('/invitation-sends', invitationSendController.send);
 router.post('/invitation-sends/:id/resend', invitationSendController.resend);
