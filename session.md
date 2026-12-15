@@ -2323,3 +2323,5 @@ the timeline frame strip needs CORS on the media bucket.
 - App: silent_channel in MainActivity; destination (event_details / invitation / rsvp / event_home) routes taps; rich in-app tile (cover, short message, button).
 - Tested local browser: email 19/19 (scheduled 10:00 IST = 04:30Z), in_app delivered, push "Not Sent" with reason (no device token locally).
 - Part 2 later: Invitation History page + email open/click tracking.
+- Pushed: backend e2b1866, client 6d044f1, app 94bd8cb. New release APK (--dart-define-from-file=.env.prod) on the Redmi (signed in as Ismail).
+- LIVE test (client.eventinvit.in/event/56 as Ismail, one guest = Ismail): In-App -> sent 1, NO tray notification, app list shows rich tile (title "LIVE In-App test for Ismail", short message, CloudFront card cover, "View Invitation" button) -> tap opens View Invitation. Push (sound) -> tray on high_importance_channel with card thumbnail -> tap opens Event Info. Push (Send Sound off) -> V2 app on silent_channel. Old V1 app on the same Redmi still gets every push (known). Screenshots Documents\EventInvite_Portal_Test\2026-12-15_send-invitation_live.
