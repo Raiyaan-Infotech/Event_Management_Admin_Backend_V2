@@ -141,7 +141,10 @@ const availability = async () => {
  * custom sound must be compiled into the app bundle, and a silent flag is
  * overridden by the guest's own notification settings on both platforms — so
  * the only honest behaviour is the sound the guest chose for themselves.
- * `default_sound` / `sound: 'default'` are therefore unconditional.
+ * `default_sound` / `sound: 'default'` are therefore unconditional — except
+ * `options.silent` (Send Invitation → Push "Send Sound" off, 2026-12-15): Apple
+ * gets no sound, Android goes on the app's `silent_channel` (declared without a
+ * sound in the app's NotificationService), since an Android channel owns its sound.
  */
 const buildMessage = ({ token, title, body, imageUrl, clickAction, deepLink, data, options }) => {
     const o = options || {};
@@ -175,8 +178,11 @@ const buildMessage = ({ token, title, body, imageUrl, clickAction, deepLink, dat
                 // that does not exist there means Android silently drops the
                 // notification on API 26+, so this must stay in step with the
                 // manifest's default_notification_channel_id.
-                channel_id: 'high_importance_channel',
-                default_sound: true,
+                channel_id: o.silent ? 'silent_channel' : 'high_importance_channel',
+                default_sound: !o.silent,
+                ...(o.badge_mode === 'set' && Number.isFinite(Number(o.badge_value))
+                    ? { notification_count: Number(o.badge_value) }
+                    : {}),
                 ...(imageUrl ? { image: imageUrl } : {}),
             },
         },
@@ -188,7 +194,7 @@ const buildMessage = ({ token, title, body, imageUrl, clickAction, deepLink, dat
             },
             payload: {
                 aps: {
-                    sound: 'default',
+                    ...(o.silent ? {} : { sound: 'default' }),
                     // iOS shows the badge on the app icon. The in-app list is
                     // what the user actually asked for; this is the icon.
                     ...(o.badge_mode === 'set' && Number.isFinite(Number(o.badge_value))

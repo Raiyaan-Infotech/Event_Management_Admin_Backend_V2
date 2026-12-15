@@ -26,7 +26,7 @@ const ApiError = require('../utils/apiError');
  * the guest has scanned the QR and become a participant of the event.
  */
 
-const CHANNELS = ['whatsapp', 'email', 'in_app'];
+const CHANNELS = ['whatsapp', 'email', 'in_app', 'push'];
 /*
   Who an invitation goes to (Jamal, 2026-12-14):
     guest       = NOT registered — no EventInvit app account on this mobile.
@@ -38,8 +38,12 @@ const CHANNELS = ['whatsapp', 'email', 'in_app'];
                   reaches only the registered ones; the rest are skipped.
 */
 const AUDIENCES = ['guest', 'participant', 'both'];
-const AUDIENCE_CHANNELS = { guest: ['whatsapp', 'email'], participant: ['email', 'in_app', 'whatsapp'], both: ['email', 'in_app', 'whatsapp'] };
-const CHANNEL_LABEL = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In App' };
+// Push (2026-12-15): a phone notification only — registered app users, like In App.
+const AUDIENCE_CHANNELS = { guest: ['whatsapp', 'email'], participant: ['email', 'in_app', 'push', 'whatsapp'], both: ['email', 'in_app', 'push', 'whatsapp'] };
+const CHANNEL_LABEL = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In App', push: 'Push Notification' };
+/** Where a tap on an In App / Push invitation opens in the app (notification_destination.dart). */
+const DESTINATIONS = ['event_details', 'invitation', 'rsvp', 'event_home'];
+const MAX_PUSH = 240;
 const STATUSES = ['recorded', 'scheduled', 'sent', 'delivered', 'failed'];
 const MAX_MESSAGE = 1000;
 /** Email HTML carries markup on top of the text limit. */
@@ -127,7 +131,7 @@ const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
   In App / WhatsApp stay plain text. A message counts as HTML when it has a tag
   the editor makes.
 */
-const isHtmlMessage = (s) => /<\/?(p|br|div|strong|em|b|i|u|s|ol|ul|li|a|span|blockquote|h[1-6])\b[^>]*>/i.test(String(s || ''));
+const isHtmlMessage = (s) => /<\/?(p|br|div|strong|em|b|i|u|s|ol|ul|li|a|span|blockquote|h[1-6]|img)\b[^>]*>/i.test(String(s || ''));
 
 /** HTML to plain text (for the guest's invite_message stamp and limits). */
 const htmlToText = (html) => String(html || '')
@@ -152,7 +156,7 @@ const renderInviteHtml = (html, values) => String(html || '').split(/(?<=<\/p>|<
   indent styles (Quill's ql-align / ql-indent classes become inline styles, as a
   mail client has no Quill CSS). Text is escaped; bare URLs become links.
 */
-const SAFE_TAGS = new Set(['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'ol', 'ul', 'li', 'a', 'span', 'blockquote', 'h1', 'h2', 'h3', 'div']);
+const SAFE_TAGS = new Set(['img', 'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'ol', 'ul', 'li', 'a', 'span', 'blockquote', 'h1', 'h2', 'h3', 'div']);
 const SAFE_STYLE = new Set(['color', 'background-color', 'text-align', 'padding-left']);
 const sanitizeEmailHtml = (html) => {
     const src = String(html || '')
@@ -191,13 +195,19 @@ const sanitizeEmailHtml = (html) => {
         const tag = m[2].toLowerCase();
         if (!SAFE_TAGS.has(tag)) continue;
         if (m[1]) {
-            if (tag === 'br') continue;
+            if (tag === 'br' || tag === 'img') continue;
             if (tag === 'a') { if (!inA) continue; inA -= 1; }
             out.push(`</${tag}>`);
             continue;
         }
         if (tag === 'br') { out.push('<br>'); continue; }
         const a = attrsOf(m[3]);
+        // Add Elements → Image (2026-12-15): an uploaded https picture only (no data: / tracking URLs of other schemes).
+        if (tag === 'img') {
+            const src = String(a.src || '').trim();
+            if (/^https:\/\/[^\s"'<>]+$/i.test(src)) out.push(`<img src="${esc(src)}" alt="${esc(a.alt || '')}" style="max-width:100%;height:auto;border-radius:8px;display:block;margin:8px 0">`);
+            continue;
+        }
         if (tag === 'a') {
             const href = String(a.href || '').trim();
             if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) continue;
@@ -255,7 +265,7 @@ const invitationTemplate = async (event) => {
 const templateHasEmail = (t) => !!t && Array.isArray(t.channels) && t.channels.includes('email') && !!t.email_subject && !!t.email_body;
 
 /** The invitation email built from the admin template: {{placeholders}} + the organizer's own note. */
-const buildTemplateEmail = (template, event, guest, message) => {
+const buildTemplateEmail = (template, event, guest, message, subject = null) => {
     const templates = require('./notificationTemplate.service');
     const values = placeholderValues(event, guest);
     // An HTML note must not be escaped by the template fill: put a marker in, swap the cleaned HTML in after.
@@ -270,7 +280,8 @@ const buildTemplateEmail = (template, event, guest, message) => {
     const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email
         : (EMAIL_RE.test(template.email_reply_to || '') ? template.email_reply_to : '');
     return {
-        subject: templates.fillValues(template.email_subject, all, { blank: true }).replace(/\s+/g, ' ').trim() || event.name,
+        // The host's own subject (Customize step) wins over the admin template's.
+        subject: (subject ? renderInvite(subject, values) : templates.fillValues(template.email_subject, all, { blank: true })).replace(/\s+/g, ' ').trim() || event.name,
         html: html
             ? templates.buildEmailHtml(template, all, { blank: true }).split(MARK).join(emailBodyHtml(message, values))
             : templates.buildEmailHtml(template, all, { blank: true }),
@@ -306,7 +317,7 @@ const deliverEmails = async (client, event, rows, appGuestIds = new Set()) => {
             try {
                 if (!g || !g.email) throw new Error('Guest has no email address.');
                 if (useTemplate) {
-                    const t = buildTemplateEmail(template, event, g, r.message);
+                    const t = buildTemplateEmail(template, event, g, r.message, r.subject);
                     await emailSender.sendDirect({
                         to: g.email, subject: t.subject, body: t.html,
                         fromName: t.fromName, fromAddress: t.fromAddress, replyTo: t.replyTo,
@@ -367,26 +378,87 @@ const deliverEmails = async (client, event, rows, appGuestIds = new Set()) => {
             event_link: `${mail.portalUrl()}/dashboard/events/${event.id}`,
         },
     });
-    return { sent: sentIds.length, failed: failed.length };
+    return { sent: sentIds.length, failed: failed.length, reasons: [...new Set(failed.map((f) => f.reason))].slice(0, 3) };
 };
 
-/**
- * In App: the invitation into each registered guest's app — a row in their
- * Notifications list (type invitation_send; a tap opens the event's
- * Invitation page) and a push to their phones. Marks each row sent / failed.
- * Their guest row is already stamped invited, so the event also appears in
- * their My Events (joinInvitedEvents).
- */
-const deliverInApp = async (event, rows, registered = null) => {
-    if (!rows.length) return { sent: 0, failed: 0 };
+/** The app path a tap opens (app: notification_destination.dart reads `destination`). */
+const destinationPath = (event, destination) => `/dashboard/events/${event.id}${destination && destination !== 'event_home' ? `?open=${destination}` : ''}`;
+/** The picture to show: 'card' = the event's saved invitation card. */
+const imageFor = (event, image) => {
+    const url = image === 'card' ? event.invitation_image : image;
+    return /^https:\/\//i.test(url || '') ? url : null;
+};
+/** A placeholder-filled one-liner (title, short message) for one guest. */
+const fillLine = (text, values) => renderInvite(String(text || ''), values).replace(/\s+/g, ' ').trim();
+
+/** Guests of `rows` by id, and their app accounts (website_clients.id). */
+const appRecipients = async (rows, registered) => {
     const guests = await Guest.findAll({
         where: { id: { [Op.in]: rows.map((r) => r.guest_id) } },
         attributes: ['id', 'name', 'email', 'mobile', 'whatsapp'],
         paranoid: false,
     });
-    const byId = new Map(guests.map((g) => [g.id, g]));
-    const accounts = registered || await registeredClients(guests);
+    return { byId: new Map(guests.map((g) => [g.id, g])), accounts: registered || await registeredClients(guests) };
+};
+
+const markOutcome = async (sentIds, failed) => {
+    const now = new Date();
+    if (sentIds.length) await InvitationSend.update({ status: 'sent', sent_at: now, failed_reason: null }, { where: { id: { [Op.in]: sentIds } } });
+    for (const f of failed) await InvitationSend.update({ status: 'failed', failed_reason: f.reason }, { where: { id: f.id } });
+    return { sent: sentIds.length, failed: failed.length, reasons: [...new Set(failed.map((f) => f.reason))].slice(0, 3) };
+};
+
+/**
+ * In App: the invitation into each registered guest's app Notifications list
+ * (Message Center, design 03_4): title, short message, the message, a cover
+ * image, a button label and where the button opens — all in `meta` for the app.
+ * No phone push (2026-12-15): Push is its own channel now.
+ * Their guest row is already stamped invited, so the event also appears in
+ * their My Events (joinInvitedEvents).
+ */
+const deliverInApp = async (event, rows, registered = null) => {
+    if (!rows.length) return { sent: 0, failed: 0 };
+    const { byId, accounts } = await appRecipients(rows, registered);
     const notifications = require('./clientNotification.service');
+    const sentIds = [];
+    const failed = [];
+    for (const r of rows) {
+        const g = byId.get(r.guest_id);
+        const cid = g && accounts.get(g.id);
+        if (!cid) { failed.push({ id: r.id, reason: 'Guest has no EventInvit app account.' }); continue; }
+        const p = r.payload || {};
+        const values = placeholderValues(event, g);
+        const row = await notifications.notify(cid, {
+            type: 'invitation_send',
+            title: fillLine(p.title, values) || `You're invited — ${event.name}`,
+            body: renderInvite(r.message, values),
+            eventId: event.id,
+            companyId: event.company_id ?? 1,
+            link: destinationPath(event, p.destination),
+            meta: {
+                trigger_key: 'invitation_send',
+                source: 'invitation_in_app',
+                short_message: fillLine(p.short_message, values) || null,
+                image: imageFor(event, p.image),
+                button_label: p.button_label || null,
+                destination: p.destination || 'invitation',
+            },
+        }).catch(() => null);
+        if (!row) { failed.push({ id: r.id, reason: 'Could not save the in-app notification.' }); continue; }
+        sentIds.push(r.id);
+    }
+    return markOutcome(sentIds, failed);
+};
+
+/**
+ * Push Notification (design 03_2): a phone notification to every device of the
+ * guest's app account — title, message, image, where the tap opens, sound and
+ * badge. Sent when at least one device took it; failed when the guest has no
+ * device with notifications on, or every device refused.
+ */
+const deliverPush = async (event, rows, registered = null) => {
+    if (!rows.length) return { sent: 0, failed: 0 };
+    const { byId, accounts } = await appRecipients(rows, registered);
     const pushSender = require('./pushSender.service');
     const { ClientDeviceToken } = require('../models');
     const clientIds = [...new Set(rows.map((r) => accounts.get(r.guest_id)).filter(Boolean))];
@@ -395,36 +467,33 @@ const deliverInApp = async (event, rows, registered = null) => {
         : [];
     const sentIds = [];
     const failed = [];
-    const title = `You're invited — ${event.name}`;
     for (const r of rows) {
         const g = byId.get(r.guest_id);
         const cid = g && accounts.get(g.id);
         if (!cid) { failed.push({ id: r.id, reason: 'Guest has no EventInvit app account.' }); continue; }
-        const body = renderInvite(r.message, placeholderValues(event, g));
-        const row = await notifications.notify(cid, {
-            type: 'invitation_send', title, body, eventId: event.id, companyId: event.company_id ?? 1,
-            link: `/dashboard/events/${event.id}`, meta: { trigger_key: 'invitation_send', source: 'invitation_in_app' },
-        }).catch(() => null);
-        if (!row) { failed.push({ id: r.id, reason: 'Could not save the in-app notification.' }); continue; }
-        sentIds.push(r.id);
         const mine = tokens.filter((t) => Number(t.website_client_id) === Number(cid));
-        if (mine.length) {
-            await pushSender.sendToTokens(mine, {
-                title, body: String(body).replace(/\s+/g, ' ').trim().slice(0, 240), deepLink: `/dashboard/events/${event.id}`,
-                data: { type: 'invitation_send', event_id: String(event.id), notification_id: String(row.id) },
-            }).catch(() => null);
-        }
+        if (!mine.length) { failed.push({ id: r.id, reason: 'Guest has no phone with app notifications turned on.' }); continue; }
+        const p = r.payload || {};
+        const values = placeholderValues(event, g);
+        const destination = p.destination || 'event_details';
+        const results = await pushSender.sendToTokens(mine, {
+            title: fillLine(p.title, values) || event.name,
+            body: fillLine(r.message, values).slice(0, MAX_PUSH),
+            imageUrl: imageFor(event, p.image) || undefined,
+            deepLink: destinationPath(event, destination),
+            data: { type: 'invitation_send', event_id: String(event.id), destination },
+            options: { silent: p.sound === false, ...(p.badge === false ? {} : { badge_mode: 'set', badge_value: 1 }) },
+        }).catch((e) => [{ ok: false, reason: e.message }]);
+        if (results.some((x) => x.ok)) sentIds.push(r.id);
+        else failed.push({ id: r.id, reason: String(results[0]?.reason || 'The phone did not accept the notification.').slice(0, 250) });
     }
-    const now = new Date();
-    if (sentIds.length) await InvitationSend.update({ status: 'sent', sent_at: now, failed_reason: null }, { where: { id: { [Op.in]: sentIds } } });
-    for (const f of failed) await InvitationSend.update({ status: 'failed', failed_reason: f.reason }, { where: { id: f.id } });
-    return { sent: sentIds.length, failed: failed.length };
+    return markOutcome(sentIds, failed);
 };
 
 /** Scheduler (every minute): email the scheduled invitations whose time has come. */
 const deliverDue = async () => {
     const due = await InvitationSend.findAll({
-        where: { channel: { [Op.in]: ['email', 'in_app'] }, status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
+        where: { channel: { [Op.in]: ['email', 'in_app', 'push'] }, status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
         limit: 200,
         order: [['scheduled_at', 'ASC']],
     });
@@ -454,7 +523,7 @@ const deliverDue = async () => {
             continue;
         }
         const now = new Date();
-        for (const ch of ['email', 'in_app']) {
+        for (const ch of ['email', 'in_app', 'push']) {
             const part = list.filter((r) => r.channel === ch);
             if (!part.length) continue;
             await Guest.update(
@@ -465,7 +534,8 @@ const deliverDue = async () => {
                 const inApp = new Set(list.filter((r) => r.channel === 'in_app').map((r) => r.guest_id));
                 await deliverEmails(client, event, part, inApp);
             }
-            else await deliverInApp(event, part);
+            else if (ch === 'in_app') await deliverInApp(event, part);
+            else await deliverPush(event, part);
         }
     }
     return due.length;
@@ -502,8 +572,8 @@ const registeredClients = async (guests) => {
 /** Can this guest be reached on this channel? (`clientId`: their app account, for In App.) */
 const reachable = (g, channel, clientId = null) => (channel === 'email'
     ? Boolean(g.email)
-    : channel === 'in_app' ? Boolean(clientId) : Boolean(g.whatsapp || g.mobile));
-const missingText = (channel) => (channel === 'email' ? 'an email address' : channel === 'in_app' ? 'an EventInvit app account' : 'a mobile number');
+    : channel === 'in_app' || channel === 'push' ? Boolean(clientId) : Boolean(g.whatsapp || g.mobile));
+const missingText = (channel) => (channel === 'email' ? 'an email address' : channel === 'in_app' || channel === 'push' ? 'an EventInvit app account' : 'a mobile number');
 
 /**
  * "Joined" per guest: a participant row of this event linked to the guest, or
@@ -570,6 +640,46 @@ const getAudience = async (client, { eventId } = {}) => {
 /* ── Step 3: send (= record) ───────────────────────────────────────────── */
 
 /**
+ * One channel's extra fields, checked and trimmed. In App: title (80), short
+ * message (120), cover image, button label (30), destination. Push: title (60),
+ * image, destination, sound, badge. Every channel keeps the time zone the
+ * schedule was picked in (shown back in History).
+ */
+const cleanPayload = (channel, raw, timezone) => {
+    const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+    const image = (v) => {
+        const u = String(v || '').trim();
+        if (!u) return null;
+        // 'card' = the event's invitation card (picked up at delivery, so a later card save is used).
+        if (u === 'card') return 'card';
+        if (!/^https:\/\/[^\s"'<>]+$/i.test(u) || u.length > 500) throw ApiError.badRequest('The image must be an uploaded picture (https link).');
+        return u;
+    };
+    const destination = (v, fallback) => {
+        const d = String(v || '').trim();
+        if (!d) return fallback;
+        if (!DESTINATIONS.includes(d)) throw ApiError.badRequest('Choose where the notification opens.');
+        return d;
+    };
+    const out = timezone ? { timezone } : {};
+    if (channel === 'in_app') {
+        const title = str(raw.title, 80);
+        if (!title) throw ApiError.badRequest('Please enter the In App notification title.');
+        const short = str(raw.short_message, 120);
+        if (!short) throw ApiError.badRequest('Please enter the In App short message.');
+        const button = str(raw.button_label, 30);
+        if (!button) throw ApiError.badRequest('Please enter the In App button label.');
+        return { ...out, title, short_message: short, image: image(raw.image), button_label: button, destination: destination(raw.destination, 'invitation') };
+    }
+    if (channel === 'push') {
+        const title = str(raw.title, 60);
+        if (!title) throw ApiError.badRequest('Please enter the push notification title.');
+        return { ...out, title, image: image(raw.image), destination: destination(raw.destination, 'event_details'), sound: raw.sound !== false, badge: raw.badge !== false };
+    }
+    return Object.keys(out).length ? out : null;
+};
+
+/**
  * Several channels in one send (Jamal, 2026-12-14: "channel has to be multiple
  * click"). `channels: ['email', 'in_app', 'whatsapp']` (or the old single
  * `channel`). One row per guest per channel, all under one batch_key; each
@@ -594,13 +704,21 @@ const send = async (client, body = {}) => {
         const m = String(given[ch] ?? body.message ?? '').trim();
         const plain = isHtmlMessage(m) ? htmlToText(m) : m;
         if (!plain) throw ApiError.badRequest(`Please write the ${CHANNEL_LABEL[ch]} message.`);
-        if (plain.length > MAX_MESSAGE) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message can be at most ${MAX_MESSAGE} characters.`);
+        const max = ch === 'push' ? MAX_PUSH : ch === 'email' ? MAX_MESSAGE * 2 : MAX_MESSAGE;
+        if (plain.length > max) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message can be at most ${max} characters.`);
         if (m.length > MAX_HTML) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message is too long.`);
         if (ch !== 'email' && isHtmlMessage(m)) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message must be plain text.`);
         messageFor[ch] = m;
     }
     // The guest's "invite_message" stamp: the app text if sent, else the email as text.
-    const stampMessage = (messageFor.in_app ?? messageFor.whatsapp ?? htmlToText(messageFor.email)).slice(0, 1000);
+    const stampMessage = (messageFor.in_app ?? messageFor.push ?? messageFor.whatsapp ?? htmlToText(messageFor.email)).slice(0, 1000);
+
+    // The channel's own fields (Customize step, 2026-12-15): `payload: { in_app: {...}, push: {...} }`.
+    const payloadFor = {};
+    const givenPayload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+    const timezone = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$|^UTC$/.test(String(body.timezone || '')) ? String(body.timezone) : null;
+    for (const ch of channels) payloadFor[ch] = cleanPayload(ch, givenPayload[ch] || {}, timezone);
+    const templateCode = String(body.template_code || '').trim().slice(0, 60) || null;
 
     const subject = String(body.subject || '').trim().slice(0, 255) || null;
     if (channels.includes('email') && !subject) throw ApiError.badRequest('Please enter the email subject.');
@@ -652,6 +770,8 @@ const send = async (client, body = {}) => {
             channel: ch,
             subject: ch === 'email' ? subject : null,
             message: messageFor[ch],
+            payload: payloadFor[ch],
+            template_code: templateCode,
             status,
             scheduled_at: scheduledAt,
             sent_at: scheduledAt ? null : now,
@@ -677,10 +797,12 @@ const send = async (client, body = {}) => {
             outcome = await deliverEmails(client, event, mine, inApp);
         }
         if (!scheduledAt && mine.length && ch === 'in_app') outcome = await deliverInApp(event, mine, registered);
+        if (!scheduledAt && mine.length && ch === 'push') outcome = await deliverPush(event, mine, registered);
         byChannel[ch] = {
             recipients: guests.length,
             delivered: outcome ? outcome.sent : 0,
             failed: outcome ? outcome.failed : 0,
+            reasons: outcome?.reasons || [],
             skipped: picked.length - guests.length,
         };
     }
@@ -758,6 +880,8 @@ const list = async (client, query = {}) => {
                 channel: r.channel,
                 subject: r.subject,
                 message: r.message,
+                payload: r.payload || null,
+                template_code: r.template_code || null,
                 status: r.status,
                 scheduled_at: r.scheduled_at,
                 sent_at: r.sent_at,
@@ -794,6 +918,7 @@ const stats = async (clientId, eventId) => {
                 SUM(s.channel = 'whatsapp') AS whatsapp,
                 SUM(s.channel = 'email') AS email,
                 SUM(s.channel = 'in_app') AS in_app,
+                SUM(s.channel = 'push') AS push,
                 COUNT(DISTINCT s.guest_id) AS guests
            FROM invitation_sends s
           WHERE s.website_client_id = :clientId AND s.event_id = :eventId AND s.deleted_at IS NULL`,
@@ -817,7 +942,7 @@ const stats = async (clientId, eventId) => {
         failed: n(totals.failed),
         guests: n(totals.guests),
         joined: n(joined.n),
-        by_channel: { whatsapp: n(totals.whatsapp), email: n(totals.email), in_app: n(totals.in_app) },
+        by_channel: { whatsapp: n(totals.whatsapp), email: n(totals.email), in_app: n(totals.in_app), push: n(totals.push) },
     };
 };
 
@@ -837,7 +962,7 @@ const resend = async (client, id) => {
         attributes: ['id', 'email', 'mobile', 'whatsapp'],
     });
     if (!guest) throw ApiError.badRequest('That guest has been removed.');
-    const account = row.channel === 'in_app' ? (await registeredClients([guest])).get(guest.id) : null;
+    const account = row.channel === 'in_app' || row.channel === 'push' ? (await registeredClients([guest])).get(guest.id) : null;
     if (!reachable(guest, row.channel, account)) {
         throw ApiError.badRequest(`This guest has no ${missingText(row.channel).replace(/^an? /, '')} any more.`);
     }
@@ -851,16 +976,19 @@ const resend = async (client, id) => {
             channel: row.channel,
             subject: row.subject,
             message: row.message,
+            payload: row.payload,
+            template_code: row.template_code,
             status: 'recorded',
             sent_at: now,
         }, { transaction: t });
         await Guest.update({ invited_at: now }, { where: { id: guest.id }, transaction: t });
         return r;
     });
-    if (created.channel === 'email' || created.channel === 'in_app') {
+    if (created.channel !== 'whatsapp') {
         const event = await ownEvent(client.id, row.event_id);
         if (created.channel === 'email') await deliverEmails(client, event, [created]);
-        else await deliverInApp(event, [created], new Map([[guest.id, account]]));
+        else if (created.channel === 'in_app') await deliverInApp(event, [created], new Map([[guest.id, account]]));
+        else await deliverPush(event, [created], new Map([[guest.id, account]]));
         await created.reload();
     }
     return { id: created.id, status: created.status, sent_at: created.sent_at, failed_reason: created.failed_reason || null, delivery_connected: created.channel !== 'whatsapp' };

@@ -24,6 +24,15 @@ module.exports = (sequelize) => {
         delivered_at: { type: DataTypes.DATE, allowNull: true },
         opened_at: { type: DataTypes.DATE, allowNull: true },
         failed_reason: { type: DataTypes.STRING(255), allowNull: true },
+        /**
+         * Send Invitation redesign (2026-12-15): the channel's extra fields —
+         * In App { title, short_message, image, button_label, destination },
+         * Push { title, image, destination, sound, badge }, all { timezone }.
+         * Added by database/ensureInvitationSendPayload.js.
+         */
+        payload: { type: DataTypes.JSON, allowNull: true },
+        /** The invitation template (themes.code) the send used. */
+        template_code: { type: DataTypes.STRING(60), allowNull: true },
     }, {
         tableName: 'invitation_sends',
         timestamps: true,
