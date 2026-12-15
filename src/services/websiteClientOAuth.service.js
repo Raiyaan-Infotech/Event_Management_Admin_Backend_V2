@@ -25,7 +25,6 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
-const { Op } = require('sequelize');
 const { sequelize, Sequelize, WebsiteClient, Vendor } = require('../models');
 const { QueryTypes } = Sequelize;
 const ApiError = require('../utils/apiError');
@@ -523,17 +522,11 @@ const sendMobileOtp = async ({ token, dialCode, mobile }) => {
         throw ApiError.badRequest('Please enter a valid mobile number.');
     }
 
-    // Same number, another account, same tenant — the collision the admin list
-    // would otherwise show as two identical contacts.
-    const taken = await WebsiteClient.findOne({
-        where: {
-            vendor_id: client.vendor_id,
-            mobile: digits,
-            id: { [Op.ne]: client.id },
-        },
-        attributes: ['id'],
-    });
-    if (taken) throw ApiError.badRequest('That mobile number is already used by another account.');
+    // Same number, another account, same tenant: the signup form's own check (Jamal,
+    // 2026-12-15). It also frees a number still held by a DELETED account; the old
+    // findOne here skipped deleted rows, so saving hit uniq_website_client_mobile and
+    // the popup showed a raw "Duplicate entry".
+    await require('./websiteClient.service').assertMobileFree(digits, client.vendor_id, client.id);
 
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const otpHash = await bcrypt.hash(code, 10);
@@ -608,6 +601,9 @@ const verifyMobileOtp = async ({ token, dialCode, mobile, otp }) => {
             `[OTP] OTP_ACCEPT_ANY is on — accepted an unchecked code for website_client ${client.id}`
         );
     }
+
+    // Checked again: another account may have taken the number since the code was sent.
+    await require('./websiteClient.service').assertMobileFree(digits, client.vendor_id, client.id);
 
     await client.update(
         {

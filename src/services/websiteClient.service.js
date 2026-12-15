@@ -1149,6 +1149,7 @@ module.exports = {
     resetPassword,
     requestSetPasswordCode,
     setPasswordWithCode,
+    assertMobileFree,
     register,
     login,
     requestLoginOtp,
