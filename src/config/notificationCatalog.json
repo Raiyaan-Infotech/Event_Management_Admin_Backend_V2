@@ -269,6 +269,43 @@
    }
   },
   {
+   "key": "password_set_code",
+   "label": "Set password code (Google account, no password yet)",
+   "section": "A1",
+   "audience": "organizer",
+   "also": [],
+   "channels": [
+    "email"
+   ],
+   "live": false,
+   "variables": [
+    "client_name",
+    "email",
+    "temp_password",
+    "otp",
+    "otp_minutes",
+    "reset_code",
+    "account_status",
+    "login_link",
+    "support_email"
+   ],
+   "suggested": {
+    "email": {
+     "subject": "Set Your Password",
+     "preheader": "Use this code to set a password for your account.",
+     "heading": "Set Your Password",
+     "body": "<p>Dear {{client_name}}, your account ({{email}}) signs in with Google. Use the code below to set a password, so you can also log in with your email and password.</p>\n<p><strong>Your code:</strong> {{reset_code}}</p>",
+     "button_label": "",
+     "button_url": "",
+     "footer": "The code expires in {{otp_minutes}} minutes. If you did not ask for this, ignore this email - nothing will change."
+    },
+    "in_app": {
+     "title": "Set your password",
+     "content": "Hi {{client_name}}, enter this code to set a password for {{email}}:"
+    }
+   }
+  },
+  {
    "key": "account_status_changed",
    "label": "Account activated / deactivated by admin",
    "section": "A1",

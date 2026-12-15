@@ -194,7 +194,29 @@ const removeMyCover = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, { client }, 'Cover image removed');
 });
 
+/**
+ * Set Password (Jamal, 2026-12-15): for an account with no password (Google sign-up).
+ * Step 1 emails a code to the account's own address; step 2 checks it and sets the password.
+ * Other sessions are signed out, as after Change Password; this one stays signed in.
+ */
+const requestSetPasswordCode = asyncHandler(async (req, res) => {
+    const result = await require('../services/websiteClient.service').requestSetPasswordCode(req.websiteClient.id);
+    logger.logRequest(req, `Set-password code requested: ${req.websiteClient.id}`);
+    return ApiResponse.success(res, result, `We have sent a 6-digit code to ${result.email}.`);
+});
+
+const setMyPassword = asyncHandler(async (req, res) => {
+    await require('../services/websiteClient.service').setPasswordWithCode(req.websiteClient.id, req.body);
+    const revoked = await sessionService.revokeAllOthers(req.websiteClient.id, req.sessionJti, 'password_set');
+    const mail = require('../services/notificationEmail.service');
+    mail.notifyClient('password_changed', req.websiteClient.id, { values: mail.requestValues(req) });
+    logger.logRequest(req, `Client password set: ${req.websiteClient.id} (${revoked} sessions revoked)`);
+    return ApiResponse.success(res, null, 'Your password is set. You can now also log in with your email and password.');
+});
+
 module.exports = {
+    requestSetPasswordCode,
+    setMyPassword,
     updateMyAvatar,
     removeMyAvatar,
     updateMyCover,

@@ -266,7 +266,15 @@ const login = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         where: { email, vendor_id: resolvedVendorId },
     });
 
-    if (!client || !client.password) throw ApiError.unauthorized('Invalid email or password.');
+    if (!client) throw ApiError.unauthorized('Invalid email or password.');
+    // A Google sign-up has no password. Saying so (Jamal, 2026-12-15, the way big apps do)
+    // beats a bare "Invalid" that sends them guessing. It reveals only that the email has
+    // an account, which Forgot Password already tells anyone who asks.
+    if (!client.password) {
+        throw ApiError.unauthorized(
+            'This account was created with Google. Please use Login with Google, or set a password with Forgot password.'
+        );
+    }
 
     const isValid = await bcrypt.compare(password, client.password);
     if (!isValid) throw ApiError.unauthorized('Invalid email or password.');
@@ -960,9 +968,10 @@ const findResetClient = async (data, vendorId) => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         throw ApiError.badRequest('Please enter a valid email address.');
     }
-    const client = await WebsiteClient.findOne({
+    // withPassword: only to know SET (Google account, no password yet) from RESET.
+    const client = await WebsiteClient.scope('withPassword').findOne({
         where: { email, vendor_id: Number(vendorId) || DEFAULT_VENDOR_ID },
-        attributes: ['id', 'name', 'email', 'is_active', 'otp_hash', 'otp_expires_at', 'otp_attempts'],
+        attributes: ['id', 'name', 'email', 'is_active', 'password', 'otp_hash', 'otp_expires_at', 'otp_attempts'],
     });
     if (!client) throw ApiError.notFound('No account is registered with this email address.');
     if (Number(client.is_active) !== 1) {
@@ -971,9 +980,15 @@ const findResetClient = async (data, vendorId) => {
     return client;
 };
 
-const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
-    const client = await findResetClient(data, vendorId);
+/** 'set' = the account has no password yet (signed up with Google); 'reset' otherwise. */
+const passwordMode = (client) => (client.password ? 'reset' : 'set');
 
+/**
+ * Emails a 6-digit code to the client's own address (one live code per account, in otp_*).
+ * Shared by Forgot password (public) and Set Password (portal, signed in).
+ * mode 'set' uses its own template, password_set_code: "Set your password", not "reset".
+ */
+const sendPasswordCode = async (client, mode) => {
     // One code a minute, so the button cannot be used to flood someone's inbox.
     if (client.otp_expires_at) {
         const issuedAt = new Date(client.otp_expires_at).getTime() - OTP_TTL_SECONDS * 1000;
@@ -992,10 +1007,11 @@ const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => 
     );
 
     const minutes = String(Math.round(OTP_TTL_SECONDS / 60));
+    const setting = mode === 'set';
     const mail = require('./notificationEmail.service');
     let sent = false;
     try {
-        const r = await mail.sendTriggerEmail('password_reset_code', {
+        const r = await mail.sendTriggerEmail(setting ? 'password_set_code' : 'password_reset_code', {
             to: client.email,
             values: { client_name: client.name, email: client.email, reset_code: code, otp: code, otp_minutes: minutes },
         });
@@ -1008,10 +1024,12 @@ const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => 
         try {
             await require('./emailSender.service').sendDirect({
                 to: client.email,
-                subject: 'Reset Your Password',
+                subject: setting ? 'Set Your Password' : 'Reset Your Password',
                 body: require('../utils/baseEmailTemplate').wrapWithBaseTemplate(
                     `<p>Dear ${String(client.name || '').replace(/</g, '&lt;')},</p>` +
-                    `<p>Use this code to reset your EventInvit password:</p>` +
+                    (setting
+                        ? `<p>Your account signs in with Google. Use this code to set a password, so you can also log in with your email:</p>`
+                        : `<p>Use this code to reset your EventInvit password:</p>`) +
                     `<p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p>` +
                     `<p>It expires in ${minutes} minutes. If you did not ask for this, ignore this email.</p>`,
                     { appName: 'EventInvit', appUrl: process.env.CLIENT_URL || '' }
@@ -1026,7 +1044,12 @@ const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => 
         await client.update({ otp_hash: null, otp_expires_at: null, otp_attempts: 0 }, { hooks: false });
         throw new ApiError('We could not send the code right now. Please try again in a few minutes.', 503);
     }
-    return { email: client.email, expires_in: OTP_TTL_SECONDS, resend_in: RESET_RESEND_SECONDS };
+    return { email: client.email, mode, expires_in: OTP_TTL_SECONDS, resend_in: RESET_RESEND_SECONDS };
+};
+
+const requestPasswordReset = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
+    const client = await findResetClient(data, vendorId);
+    return sendPasswordCode(client, passwordMode(client));
 };
 
 /** Checks the code; counts a wrong one. Does not use it up (the reset step re-checks). */
@@ -1055,7 +1078,7 @@ const checkResetCode = async (client, otp) => {
 const verifyPasswordResetCode = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     const client = await findResetClient(data, vendorId);
     await checkResetCode(client, data.otp);
-    return { verified: true };
+    return { verified: true, mode: passwordMode(client) };
 };
 
 const resetPassword = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
@@ -1069,6 +1092,36 @@ const resetPassword = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     await client.update({ password: String(data.password), otp_hash: null, otp_expires_at: null, otp_attempts: 0 });
     // Signed out everywhere: whoever had the old password must not stay signed in.
     await require('./clientSession.service').revokeAllOthers(client.id, null, 'password_reset');
+    return client;
+};
+
+// ── Portal (signed in): Set Password for an account with none (Google sign-up) ──
+// Jamal, 2026-12-15, the Notion pattern: Settings -> Security shows "Set Password", proved
+// by a code to the account's own email (the session alone is not enough: a borrowed laptop
+// must not be able to add a password). Once set, the card is the normal Change Password.
+const loadForSet = async (clientId) => {
+    const client = await WebsiteClient.scope('withPassword').findByPk(clientId, {
+        attributes: ['id', 'name', 'email', 'is_active', 'password', 'otp_hash', 'otp_expires_at', 'otp_attempts'],
+    });
+    if (!client) throw ApiError.notFound('Account not found.');
+    if (client.password) {
+        throw ApiError.badRequest('This account already has a password. Use Change Password instead.');
+    }
+    if (!client.email) throw ApiError.badRequest('Add an email address to your account first.');
+    return client;
+};
+
+const requestSetPasswordCode = async (clientId) => sendPasswordCode(await loadForSet(clientId), 'set');
+
+const setPasswordWithCode = async (clientId, data = {}) => {
+    const client = await loadForSet(clientId);
+    await checkResetCode(client, data.otp);
+    assertPasswordValid(data.password);
+    if (data.confirm_password !== undefined && data.confirm_password !== data.password) {
+        throw ApiError.badRequest('The two passwords do not match.');
+    }
+    // Hooks ON so beforeUpdate hashes it; the code is cleared so it cannot be replayed.
+    await client.update({ password: String(data.password), otp_hash: null, otp_expires_at: null, otp_attempts: 0 });
     return client;
 };
 
@@ -1094,6 +1147,8 @@ module.exports = {
     requestPasswordReset,
     verifyPasswordResetCode,
     resetPassword,
+    requestSetPasswordCode,
+    setPasswordWithCode,
     register,
     login,
     requestLoginOtp,

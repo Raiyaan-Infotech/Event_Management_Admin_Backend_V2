@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const router = express.Router();
 const controller = require('../controllers/clientPortal.controller');
+const { authLimiter } = require('../middleware/rateLimit');
 const eventController = require('../controllers/clientEvent.controller');
 const guestController = require('../controllers/clientGuest.controller');
 const billingController = require('../controllers/clientBilling.controller');
@@ -85,6 +86,9 @@ router.delete('/events/:id/download-logs/participants/:participantId', downloadL
 // session's own client, so none of them can be aimed at another account.
 router.put('/me', controller.updateMe);
 router.put('/me/password', controller.changeMyPassword);
+// Set Password for an account with none (Google sign-up): code to the email, then the password.
+router.post('/me/password/set-code', authLimiter, controller.requestSetPasswordCode);
+router.post('/me/password/set', codeLimiter, controller.setMyPassword);
 router.delete('/me', controller.deleteMyAccount);
 
 /**
