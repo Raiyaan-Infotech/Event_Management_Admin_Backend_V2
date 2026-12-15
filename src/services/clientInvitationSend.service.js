@@ -42,6 +42,8 @@ const AUDIENCE_CHANNELS = { guest: ['whatsapp', 'email'], participant: ['email',
 const CHANNEL_LABEL = { whatsapp: 'WhatsApp', email: 'Email', in_app: 'In App' };
 const STATUSES = ['recorded', 'scheduled', 'sent', 'delivered', 'failed'];
 const MAX_MESSAGE = 1000;
+/** Email HTML carries markup on top of the text limit. */
+const MAX_HTML = 20000;
 
 /** The host's event, or a 404 that does not confirm somebody else's. */
 const ownEvent = async (clientId, rawId) => {
@@ -119,10 +121,106 @@ const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const linkify = (html) => html.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#e6007e">$1</a>');
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 
+/*
+  Email message = HTML from the portal's rich text editor (Jamal, 2026-12-15:
+  "each channel its own editor, email can see the content in HTML"). Old rows and
+  In App / WhatsApp stay plain text. A message counts as HTML when it has a tag
+  the editor makes.
+*/
+const isHtmlMessage = (s) => /<\/?(p|br|div|strong|em|b|i|u|s|ol|ul|li|a|span|blockquote|h[1-6])\b[^>]*>/i.test(String(s || ''));
+
+/** HTML to plain text (for the guest's invite_message stamp and limits). */
+const htmlToText = (html) => String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|blockquote)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+/** renderInvite for HTML: the same "drop a block whose placeholders are all empty" rule, per paragraph; values escaped. */
+const renderInviteHtml = (html, values) => String(html || '').split(/(?<=<\/p>|<\/li>|<br\s*\/?>)/i).map((raw) => {
+    const chunk = values.couple_names ? raw : raw.replace(/\s+of\s+\{couple_names\}/g, '');
+    const keys = [...chunk.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => k in values);
+    if (keys.length && keys.every((k) => !values[k])) return '';
+    return chunk.replace(/\{(\w+)\}/g, (all, k) => (k in values ? esc(values[k]) : all));
+}).join('');
+
+/*
+  Allow-list cleaner for the email HTML. Rebuilds every tag from scratch: only
+  the tags below, only an http(s)/mailto/tel href on <a>, only colour / align /
+  indent styles (Quill's ql-align / ql-indent classes become inline styles, as a
+  mail client has no Quill CSS). Text is escaped; bare URLs become links.
+*/
+const SAFE_TAGS = new Set(['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'ol', 'ul', 'li', 'a', 'span', 'blockquote', 'h1', 'h2', 'h3', 'div']);
+const SAFE_STYLE = new Set(['color', 'background-color', 'text-align', 'padding-left']);
+const sanitizeEmailHtml = (html) => {
+    const src = String(html || '')
+        .replace(/<(script|style|iframe|object|embed|noscript|template|svg|math)\b[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<!--[\s\S]*?-->/g, '');
+    const out = [];
+    let inA = 0;
+    const text = (s) => {
+        const t = s.replace(/&(?!(#\d+|#x[0-9a-f]+|[a-z]+);)/gi, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return inA ? t : linkify(t);
+    };
+    const attrsOf = (raw) => {
+        const map = {};
+        for (const m of raw.matchAll(/([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) map[m[1].toLowerCase()] = m[2] ?? m[3] ?? '';
+        return map;
+    };
+    const styleOf = (a) => {
+        const parts = [];
+        for (const decl of String(a.style || '').split(';')) {
+            const [k, ...v] = decl.split(':');
+            const key = String(k || '').trim().toLowerCase();
+            const val = v.join(':').trim();
+            if (SAFE_STYLE.has(key) && /^[#a-zA-Z0-9(),.%\s-]+$/.test(val) && !/url|expression/i.test(val)) parts.push(`${key}:${val}`);
+        }
+        const cls = String(a.class || '');
+        const align = cls.match(/ql-align-(center|right|justify)/);
+        if (align) parts.push(`text-align:${align[1]}`);
+        const indent = cls.match(/ql-indent-(\d)/);
+        if (indent) parts.push(`padding-left:${Number(indent[1]) * 3}em`);
+        return parts.length ? ` style="${esc(parts.join(';'))}"` : '';
+    };
+    let last = 0;
+    for (const m of src.matchAll(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g)) {
+        out.push(text(src.slice(last, m.index)));
+        last = m.index + m[0].length;
+        const tag = m[2].toLowerCase();
+        if (!SAFE_TAGS.has(tag)) continue;
+        if (m[1]) {
+            if (tag === 'br') continue;
+            if (tag === 'a') { if (!inA) continue; inA -= 1; }
+            out.push(`</${tag}>`);
+            continue;
+        }
+        if (tag === 'br') { out.push('<br>'); continue; }
+        const a = attrsOf(m[3]);
+        if (tag === 'a') {
+            const href = String(a.href || '').trim();
+            if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) continue;
+            inA += 1;
+            out.push(`<a href="${esc(href)}" style="color:#e6007e" target="_blank" rel="noopener">`);
+            continue;
+        }
+        out.push(`<${tag}${styleOf(a)}>`);
+    }
+    out.push(text(src.slice(last)));
+    while (inA-- > 0) out.push('</a>');
+    return out.join('');
+};
+
+/** The email body (inner HTML) for one guest: HTML messages cleaned, plain ones escaped with <br>. */
+const emailBodyHtml = (message, values) => (isHtmlMessage(message)
+    // The editor writes every space as &nbsp;, which stops lines wrapping in a mail client.
+    ? sanitizeEmailHtml(renderInviteHtml(String(message).replace(/&nbsp;/g, ' '), values))
+    : linkify(esc(renderInvite(message, values)).replace(/\n/g, '<br>')));
+
 const buildInviteEmail = (event, guest, subject, message) => {
     const { wrapWithBaseTemplate } = require('../utils/baseEmailTemplate');
     const values = placeholderValues(event, guest);
-    const body = renderInvite(message, values);
     const img = /^https?:\/\//i.test(event.invitation_image || '')
         ? `<p style="margin:0 0 20px"><img src="${esc(event.invitation_image)}" alt="${esc(event.name)}" style="max-width:100%;border-radius:8px"></p>`
         : '';
@@ -133,7 +231,7 @@ const buildInviteEmail = (event, guest, subject, message) => {
     const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email : '';
     return {
         subject: renderInvite(subject, values).replace(/\s+/g, ' ').trim() || event.name,
-        html: wrapWithBaseTemplate(`${img}<div style="font-size:15px">${linkify(esc(body).replace(/\n/g, '<br>'))}</div>${button}`, {
+        html: wrapWithBaseTemplate(`${img}<div style="font-size:15px">${emailBodyHtml(message, values)}</div>${button}`, {
             appName: 'EventInvit', appUrl: portalUrl(), primaryColor: '#e6007e', replyTo,
         }),
         replyTo: replyTo || undefined,
@@ -160,17 +258,22 @@ const templateHasEmail = (t) => !!t && Array.isArray(t.channels) && t.channels.i
 const buildTemplateEmail = (template, event, guest, message) => {
     const templates = require('./notificationTemplate.service');
     const values = placeholderValues(event, guest);
+    // An HTML note must not be escaped by the template fill: put a marker in, swap the cleaned HTML in after.
+    const html = isHtmlMessage(message);
+    const MARK = 'INVITEPERSONALMESSAGEHTML';
     const all = {
         ...values,
         qr_link: values.invitation_link,
-        personal_message: renderInvite(message, values),
+        personal_message: html ? MARK : renderInvite(message, values),
     };
     // Replies to an invitation go to the host (event contact email) first, else the template's reply-to.
     const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email
         : (EMAIL_RE.test(template.email_reply_to || '') ? template.email_reply_to : '');
     return {
         subject: templates.fillValues(template.email_subject, all, { blank: true }).replace(/\s+/g, ' ').trim() || event.name,
-        html: templates.buildEmailHtml(template, all, { blank: true }),
+        html: html
+            ? templates.buildEmailHtml(template, all, { blank: true }).split(MARK).join(emailBodyHtml(message, values))
+            : templates.buildEmailHtml(template, all, { blank: true }),
         fromName: (template.email_sender_name || values.couple_names || event.name || 'EventInvit').slice(0, 60),
         fromAddress: EMAIL_RE.test(template.email_sender_email || '') ? template.email_sender_email : FROM_ADDRESS(),
         replyTo: replyTo || undefined,
@@ -355,7 +458,7 @@ const deliverDue = async () => {
             const part = list.filter((r) => r.channel === ch);
             if (!part.length) continue;
             await Guest.update(
-                { invited_at: now, invite_channels: [ch], invite_message: String(part[0].message || '').slice(0, 1000) },
+                { invited_at: now, invite_channels: [ch], invite_message: htmlToText(part[0].message).slice(0, 1000) },
                 { where: { website_client_id: clientId, id: { [Op.in]: part.map((r) => r.guest_id) } } },
             );
             if (ch === 'email') {
@@ -483,9 +586,21 @@ const send = async (client, body = {}) => {
     const notAllowed = channels.find((c) => !AUDIENCE_CHANNELS[audience].includes(c));
     if (notAllowed) throw ApiError.badRequest(`${CHANNEL_LABEL[notAllowed]} is not available for guests who are not registered in the app.`);
 
-    const message = String(body.message || '').trim();
-    if (!message) throw ApiError.badRequest('Please write the invitation message.');
-    if (message.length > MAX_MESSAGE) throw ApiError.badRequest(`The message can be at most ${MAX_MESSAGE} characters.`);
+    // Each channel its own message (Jamal, 2026-12-15): `messages: { email, in_app, whatsapp }`;
+    // the old single `message` still fills any channel left out. Email may be HTML.
+    const given = body.messages && typeof body.messages === 'object' ? body.messages : {};
+    const messageFor = {};
+    for (const ch of channels) {
+        const m = String(given[ch] ?? body.message ?? '').trim();
+        const plain = isHtmlMessage(m) ? htmlToText(m) : m;
+        if (!plain) throw ApiError.badRequest(`Please write the ${CHANNEL_LABEL[ch]} message.`);
+        if (plain.length > MAX_MESSAGE) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message can be at most ${MAX_MESSAGE} characters.`);
+        if (m.length > MAX_HTML) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message is too long.`);
+        if (ch !== 'email' && isHtmlMessage(m)) throw ApiError.badRequest(`The ${CHANNEL_LABEL[ch]} message must be plain text.`);
+        messageFor[ch] = m;
+    }
+    // The guest's "invite_message" stamp: the app text if sent, else the email as text.
+    const stampMessage = (messageFor.in_app ?? messageFor.whatsapp ?? htmlToText(messageFor.email)).slice(0, 1000);
 
     const subject = String(body.subject || '').trim().slice(0, 255) || null;
     if (channels.includes('email') && !subject) throw ApiError.badRequest('Please enter the email subject.');
@@ -536,7 +651,7 @@ const send = async (client, body = {}) => {
             batch_key: batchKey,
             channel: ch,
             subject: ch === 'email' ? subject : null,
-            message,
+            message: messageFor[ch],
             status,
             scheduled_at: scheduledAt,
             sent_at: scheduledAt ? null : now,
@@ -545,7 +660,7 @@ const send = async (client, body = {}) => {
         // Stamped now only when it goes now — a scheduled invite has not reached anybody yet.
         if (!scheduledAt) {
             await Guest.update(
-                { invited_at: now, invite_channels: channels, invite_message: message.slice(0, 1000) },
+                { invited_at: now, invite_channels: channels, invite_message: stampMessage },
                 { where: { website_client_id: client.id, id: { [Op.in]: [...reachedIds] } }, transaction: t },
             );
         }
