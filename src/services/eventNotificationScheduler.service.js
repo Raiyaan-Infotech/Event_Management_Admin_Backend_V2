@@ -12,10 +12,21 @@ const eventNotifications = require('./clientEventNotification.service');
  */
 let task = null;
 
-// Also: scheduled invitation emails (Share with Guests → Schedule).
+// Also: scheduled invitations (Send Invitation → Schedule for Later). Each job on its own: a failure
+// in the app notifications must not stop the invitation emails that minute (it used to — one throw
+// skipped both).
 const runOnce = async () => {
-    await eventNotifications.sendDue();
-    await require('./clientInvitationSend.service').deliverDue();
+    try {
+        await eventNotifications.sendDue();
+    } catch (err) {
+        logger.logError(err);
+    }
+    try {
+        const sent = await require('./clientInvitationSend.service').deliverDue();
+        if (sent) console.log(`Scheduled invitations sent: ${sent}`);
+    } catch (err) {
+        logger.logError(err);
+    }
 };
 
 const start = () => {
