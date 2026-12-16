@@ -236,16 +236,32 @@ const emailBodyHtml = (message, values) => (isHtmlMessage(message)
     ? sanitizeEmailHtml(renderInviteHtml(String(message).replace(/&nbsp;/g, ' '), values))
     : linkify(esc(renderInvite(message, values)).replace(/\n/g, '<br>')));
 
+/** The saved invitation card as an absolute https link (an /uploads path gets the API host). */
+const invitationCardUrl = (event) => {
+    const raw = String(event.invitation_image || '').trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    const base = (process.env.APP_URL || 'https://api.eventinvit.in').replace(/\/+$/, '');
+    return `${base}/${raw.replace(/^\/+/, '')}`;
+};
+
+/** The invitation card picture at the top of every invitation email (as the Review preview shows it). */
+const invitationCardHtml = (event) => {
+    const url = invitationCardUrl(event);
+    return url
+        ? `<p style="text-align:center;margin:0 0 20px"><a href="${esc(inviteLink(event) || url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${esc(event.name)}" style="max-width:360px;width:100%;height:auto;border-radius:8px"></a></p>`
+        : '';
+};
+
+const openInvitationButton = (link) => (link
+    ? `<p style="margin:24px 0"><a href="${esc(link)}" style="background:#e6007e;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">Open your invitation</a></p>`
+    : '');
+
 const buildInviteEmail = (event, guest, subject, message) => {
     const { wrapWithBaseTemplate } = require('../utils/baseEmailTemplate');
     const values = placeholderValues(event, guest);
-    const img = /^https?:\/\//i.test(event.invitation_image || '')
-        ? `<p style="margin:0 0 20px"><img src="${esc(event.invitation_image)}" alt="${esc(event.name)}" style="max-width:100%;border-radius:8px"></p>`
-        : '';
-    const link = values.invitation_link;
-    const button = link
-        ? `<p style="margin:24px 0"><a href="${esc(link)}" style="background:#e6007e;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">Open your invitation</a></p>`
-        : '';
+    const img = invitationCardHtml(event);
+    const button = openInvitationButton(values.invitation_link);
     const replyTo = EMAIL_RE.test(event.contact_email || '') ? event.contact_email : '';
     return {
         subject: renderInvite(subject, values).replace(/\s+/g, ' ').trim() || event.name,
@@ -275,6 +291,30 @@ const invitationTemplate = async (event) => {
 };
 const templateHasEmail = (t) => !!t && Array.isArray(t.channels) && t.channels.includes('email') && !!t.email_subject && !!t.email_body;
 
+/**
+ * The admin template's email, always carrying the actual invitation (Jamal, 2026-12-16:
+ * the email arrived with the template text only): the card picture on top, the
+ * organizer's composed message when the template has no {{personal_message}}, and
+ * an Open your invitation button when the template has none.
+ */
+const templateInvitationHtml = (template, event, values, all, message, isHtml, MARK) => {
+    const body = String(template.email_body || '');
+    const usesCard = /\{\{\s*invitation_image\s*\}\}/.test(body);
+    const usesNote = /\{\{\s*personal_message\s*\}\}/.test(body);
+    const note = String(message || '').trim() ? emailBodyHtml(message, values) : '';
+    const t = {
+        ...template,
+        email_body: `${usesCard ? '' : 'INVITECARDHTML'}${body}${usesNote || !note ? '' : 'INVITENOTEHTML'}${template.email_button_label && template.email_button_url ? '' : 'INVITEBUTTONHTML'}`,
+    };
+    const card = invitationCardHtml(event);
+    return templates_().buildEmailHtml(t, { ...all, invitation_image: 'INVITECARDHTML' }, { blank: true })
+        .split('INVITECARDHTML').join(card)
+        .split('INVITENOTEHTML').join(note ? `<div style="font-size:15px;margin-top:16px">${note}</div>` : '')
+        .split('INVITEBUTTONHTML').join(openInvitationButton(values.invitation_link))
+        .split(MARK).join(isHtml ? emailBodyHtml(message, values) : '');
+};
+const templates_ = () => require('./notificationTemplate.service');
+
 /** The invitation email built from the admin template: {{placeholders}} + the organizer's own note. */
 const buildTemplateEmail = (template, event, guest, message, subject = null) => {
     const templates = require('./notificationTemplate.service');
@@ -293,9 +333,7 @@ const buildTemplateEmail = (template, event, guest, message, subject = null) => 
     return {
         // The host's own subject (Customize step) wins over the admin template's.
         subject: (subject ? renderInvite(subject, values) : templates.fillValues(template.email_subject, all, { blank: true })).replace(/\s+/g, ' ').trim() || event.name,
-        html: html
-            ? templates.buildEmailHtml(template, all, { blank: true }).split(MARK).join(emailBodyHtml(message, values))
-            : templates.buildEmailHtml(template, all, { blank: true }),
+        html: templateInvitationHtml(template, event, values, all, message, html, MARK),
         fromName: (template.email_sender_name || values.couple_names || event.name || 'EventInvit').slice(0, 60),
         fromAddress: EMAIL_RE.test(template.email_sender_email || '') ? template.email_sender_email : FROM_ADDRESS(),
         replyTo: replyTo || undefined,
@@ -1206,5 +1244,6 @@ const removeCampaign = async (client, key) => {
 
 module.exports = {
     getAudience, send, list, resend, remove, deliverDue, renderInvite, placeholderValues,
+    buildInviteEmail, buildTemplateEmail,
     campaigns, campaign, resendCampaign, removeCampaign, CHANNELS, STATUSES,
 };
