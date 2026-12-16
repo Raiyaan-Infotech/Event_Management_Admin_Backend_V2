@@ -11,7 +11,8 @@
  *
  * Plan limits per event are configured later ("plan config we do later").
  */
-const { sequelize, EventBooking, Event } = require('../models');
+const { sequelize, Sequelize, EventBooking, Event } = require('../models');
+const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
 const billing = require('./clientBilling.service');
 const eventAvailability = require('./eventAvailability.service');
@@ -66,6 +67,15 @@ const getBooking = async (clientId, bookingId) => {
  * Book a date with a plan.  body: { start_date, end_date?, plan_id, ...payment fields for a paid plan }
  * Free plan → reserved at once, no payment.  Paid plan → payment saved (successful) + reserved.
  */
+/**
+ * Has this client already booked a date with a Free plan? Counted on every booking that is
+ * not cancelled (reserved or used), so the Free plan is one event per client (Jamal, 2026-12-16).
+ */
+const freePlanUsed = async (clientId) => !!(await EventBooking.findOne({
+    where: { website_client_id: clientId, payment_status: 'free', status: { [Op.ne]: 'cancelled' } },
+    attributes: ['id'],
+}));
+
 const createBooking = async (clientId, body = {}) => {
     const start = String(body.start_date || '');
     if (!DATE_ONLY.test(start)) throw ApiError.badRequest('Please choose the event date.');
@@ -81,6 +91,11 @@ const createBooking = async (clientId, body = {}) => {
     const { client, subscription } = await billing.getCurrentSubscription(clientId);
     const plan = await billing.findPickablePlan(client, body.plan_id);
     const paid = Number(plan.price) > 0;
+    // The Free plan once per client (Jamal, 2026-12-16): the plan list hides it after that,
+    // and a direct call is refused here too.
+    if (!paid && await freePlanUsed(clientId)) {
+        throw ApiError.badRequest('You have already used the Free plan. Please choose another plan for this event.');
+    }
 
     // The date must be open (configured, not full) — bookings and events share the slots.
     await eventAvailability.assertEventDatesBookable({ startDate: start, endDate: end, clientId });
@@ -234,4 +249,4 @@ const eventPlans = async (clientId) => {
     };
 };
 
-module.exports = { listBookings, getBooking, createBooking, getReservedBooking, markUsed, summary, eventPlans };
+module.exports = { freePlanUsed, listBookings, getBooking, createBooking, getReservedBooking, markUsed, summary, eventPlans };

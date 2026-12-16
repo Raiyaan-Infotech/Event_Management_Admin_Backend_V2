@@ -703,8 +703,12 @@ const getAvailablePlans = async (clientId) => {
         order: [['sort_order', 'ASC'], ['price', 'ASC'], ['id', 'ASC']],
     });
 
+    // The Free plan once per client (Jamal, 2026-12-16): hidden once a date was booked with it.
+    const freeUsed = await require('./clientBooking.service').freePlanUsed(clientId);
+    const offered = freeUsed ? plans.filter((p) => Number(p.price) > 0) : plans;
+
     const withFeatures = await Promise.all(
-        plans.map(async (p) => ({
+        offered.map(async (p) => ({
             ...p.toJSON(),
             amount: withTax(p.price, subscription?.tax_rate ?? 18),
             features: await featuresForPlan(p.id),
@@ -717,6 +721,7 @@ const getAvailablePlans = async (clientId) => {
         current_plan_id: subscription?.subscription_plan_id ?? null,
         subscription: shapeSubscription(subscription),
         plans: withFeatures,
+        free_plan_used: freeUsed,
         // The screen's own banner promises this, so the date comes from the
         // record rather than being written into the copy.
         change_effective_at: subscription?.current_period_end ?? null,
