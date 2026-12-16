@@ -51,8 +51,8 @@ const HEADER_MAP = {
     notes: ['notes', 'note', 'remarks'],
 };
 
-// Mobile is mandatory, email optional (§576).
-const REQUIRED = ['first_name', 'mobile'];
+// Mobile and email are mandatory (§576; email since 2026-12-16 — the way a guest is invited).
+const REQUIRED = ['first_name', 'mobile', 'email'];
 
 /** Strip the trailing '*', lowercase, collapse whitespace, drop the BOM. */
 const normaliseHeader = (raw) =>
@@ -260,8 +260,8 @@ const analyse = async (clientId, { content, defaultEventId = null }) => {
         const rowErrors = [];
         if (!firstName) rowErrors.push('First name is required.');
         if (!rawMobile) rowErrors.push('Mobile number is required.');
-        // Email is optional — checked only when given.
-        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) rowErrors.push('Email is not valid.');
+        if (!email) rowErrors.push('Email is required.');
+        else if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) rowErrors.push('Email is not valid.');
 
         // ── Phones ─────────────────────────────────────────────────────────
         const mobile = cleanPhone(get('mobile'));

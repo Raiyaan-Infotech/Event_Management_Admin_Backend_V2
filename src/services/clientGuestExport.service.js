@@ -18,7 +18,7 @@ const COLUMNS = [
     ['Last Name', (c) => c.last_name],
     ['Phone Number*', (c) => c.mobile],
     ['WhatsApp Number', (c) => c.whatsapp],
-    ['Email', (c) => c.email],
+    ['Email*', (c) => c.email],
     ['Guest Group', (c, ctx) => (c.group_id ? ctx.groupNames.get(c.group_id) ?? '' : '')],
     ['Title / Salutation', (c) => c.title],
     ['Company / Organization', (c) => c.company],
@@ -105,7 +105,7 @@ const SAMPLE_COLUMNS = [
     ['First Name*', (c) => c.first_name],
     ['Mobile Number*', (c) => c.mobile],
     ['Guest Group', (c) => c.group],
-    ['Email', (c) => c.email],
+    ['Email*', (c) => c.email],
     ['Notes', (c) => c.notes],
 ];
 
@@ -123,7 +123,7 @@ const sampleCsv = async (clientId) => {
 
     const sample = [
         { first_name: 'Amit Sharma', mobile: '+919876543210', group: groupName, email: 'amit.sharma@example.com', notes: 'Close relative' },
-        { first_name: 'Priya Mehta', mobile: '+919812345678', group: groupName, email: '', notes: 'College friend' },
+        { first_name: 'Priya Mehta', mobile: '+919812345678', group: groupName, email: 'priya.mehta@example.com', notes: 'College friend' },
     ];
     const rows = [
         SAMPLE_COLUMNS.map(([header]) => header),

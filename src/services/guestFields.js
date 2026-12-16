@@ -73,11 +73,12 @@ const pick = (body, fields) => {
  * The person fields, validated. `partial` = an update: only what was sent is
  * touched, and first name / mobile are required only when sent.
  *
- * Email is OPTIONAL and mobile MANDATORY (§576): an invitation is shared to a
- * phone number, so that is the field a guest cannot be without.
+ * Mobile is MANDATORY (§576). Email is mandatory for a GUEST (`emailRequired`, Jamal 2026-12-16):
+ * WhatsApp sending is off, so email is how an invitation reaches a guest before the event — a
+ * guest without one could not be invited. Participants keep email optional.
  */
 const normalisePerson = async (clientId, body, {
-    partial = false, existing = null, withGroup = true, checkMobileCountry = false,
+    partial = false, existing = null, withGroup = true, checkMobileCountry = false, emailRequired = false,
 } = {}) => {
     const data = {};
     // `withGroup: false` for an event PARTICIPANT: a participant has no guest
@@ -136,8 +137,9 @@ const normalisePerson = async (clientId, body, {
         );
     }
 
-    if (has('email')) {
+    if (has('email') || (emailRequired && !partial)) {
         const email = str(picked.email, 255);
+        if (!email && emailRequired) throw ApiError.badRequest('Please enter the email address.');
         if (email && !EMAIL.test(email)) throw ApiError.badRequest('Please enter a valid email address.');
         data.email = email ? email.toLowerCase() : null;
     }

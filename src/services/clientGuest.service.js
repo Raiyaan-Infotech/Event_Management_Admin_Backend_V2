@@ -458,7 +458,7 @@ const getGuestCapacity = async (clientId, eventId = null) => {
 
 const createGuest = async (clientId, companyId, body) => {
     const data = {
-        ...await normalisePerson(clientId, body, { partial: false, checkMobileCountry: true }),
+        ...await normalisePerson(clientId, body, { partial: false, checkMobileCountry: true, emailRequired: true }),
         ...designFields(body),
     };
 
@@ -512,7 +512,7 @@ const updateGuest = async (clientId, guestId, body) => {
     if (!guest) return null;
 
     const data = {
-        ...await normalisePerson(clientId, body, { partial: true, existing: guest.toJSON(), checkMobileCountry: true }),
+        ...await normalisePerson(clientId, body, { partial: true, existing: guest.toJSON(), checkMobileCountry: true, emailRequired: true }),
         ...designFields(body),
     };
     // Moving a guest to another of the host's events (2026-10-28).
