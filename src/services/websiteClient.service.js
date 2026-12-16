@@ -348,6 +348,15 @@ const getAll = async (query = {}, companyId = undefined) => {
     if (query.source && query.source !== 'all') where.source = query.source;
     if (query.vendor_id && query.vendor_id !== 'all') where.vendor_id = Number(query.vendor_id);
 
+    // Clients = organizers only (Jamal, 2026-12-16). A guest's first app login makes an
+    // account in this same table (clientOrNull) with no password; signup, admin-create
+    // and Google always leave one. Such a guest-only account is hidden unless it owns
+    // an event or a booking (then it is an organizer too).
+    where[Op.and] = [Sequelize.literal(`NOT (\`WebsiteClient\`.\`source\` = 'website'
+        AND \`WebsiteClient\`.\`password\` IS NULL
+        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.website_client_id = \`WebsiteClient\`.\`id\`)
+        AND NOT EXISTS (SELECT 1 FROM event_bookings b WHERE b.website_client_id = \`WebsiteClient\`.\`id\`))`)];
+
     return baseService.getAll(WebsiteClient, MODEL_NAME, listQuery, {
         searchFields: ['name', 'email', 'mobile'],
         sortableFields: ['created_at', 'name', 'email', 'last_login_at'],
