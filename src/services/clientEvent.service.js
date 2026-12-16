@@ -202,12 +202,15 @@ const str = (value, max) => {
  * Throws ApiError.badRequest on the first problem, with a message written for
  * the person filling the form rather than for a log.
  */
-const normalise = async (clientId, body, { partial = false, bookingId = null, currentTemplateId = null } = {}) => {
+const normalise = async (clientId, body, { partial = false, bookingId = null, eventId = null, currentTemplateId = null } = {}) => {
     // The same call the wizard's dropdowns were populated from. Re-running it
     // here is what makes the check authoritative: if the plan changed between
     // the form loading and the submit, the submit is judged against the plan as
     // it is NOW.
-    const options = await clientPortalService.getEventOptions(clientId, { bookingId });
+    // An EDIT is judged against the event's own plan (per-event plans): without `eventId` it fell
+    // back to the account plan, and once account Free plans were reset (2026-12-16) every save on an
+    // existing event failed with "Book your event date first".
+    const options = await clientPortalService.getEventOptions(clientId, { bookingId, eventId });
 
     if (!options.plan) {
         throw ApiError.badRequest(
@@ -1755,7 +1758,7 @@ const updateEvent = async (clientId, eventId, body) => {
     const event = await Event.findOne({ where: { id: eventId, website_client_id: clientId } });
     if (!event) return null;
 
-    const { data } = await normalise(clientId, body, { partial: true, currentTemplateId: event.home_screen_template_id });
+    const { data } = await normalise(clientId, body, { partial: true, eventId: event.id, currentTemplateId: event.home_screen_template_id });
 
     // A newly picked home theme must suit the event's days (Single Day / Multi Day, 2026-12-12).
     if (data.home_screen_template_id && Number(data.home_screen_template_id) !== Number(event.home_screen_template_id)) {
