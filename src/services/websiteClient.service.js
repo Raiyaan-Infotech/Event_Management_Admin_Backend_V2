@@ -638,6 +638,9 @@ const findClientByMobile = async (mobile, vendorId, { allowParticipant = true } 
             // invisible in Admin -> Clients (every admin read filters by company) but
             // still held the number, so signup said "already exists" (Jamal, 2026-12-03).
             const vendor = await Vendor.findByPk(resolvedVendorId, { attributes: ['id', 'company_id'] });
+            // A DELETED account may still hold this number: free it first, or the create hits
+            // uniq_website_client_mobile and the app shows a raw "Duplicate entry" (Jamal, 2026-12-16).
+            await assertMobileFree(nationalMobile, resolvedVendorId);
             client = await WebsiteClient.create({
                 name: participant.name || 'Participant',
                 dial_code: participant.dial_code || '+91',
