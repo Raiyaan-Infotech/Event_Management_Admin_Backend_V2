@@ -137,7 +137,8 @@ const targetEvent = async (req, organised) => {
       The call names no event, so an organizer with no plan of their own gets
       the catalogue of the newest event they organise.
     */
-    if (path === '/event-options' && !req.websiteClient.subscription_plan_id) {
+    // Plans are per event (2026-12-16): a call that names the caller's own booked date is theirs.
+    if (path === '/event-options' && !req.websiteClient.subscription_plan_id && !req.query?.booking_id) {
         return Math.max(...organised.keys());
     }
     return null;
@@ -155,7 +156,9 @@ const eventOrganizerAccess = async (req, res, next) => {
         if (!organised.size) return next();
 
         // An organizer creates no events — only a client (who holds a plan) does.
-        if (req.method === 'POST' && /^\/events\/?$/.test(req.path) && !caller.subscription_plan_id) {
+        // A client with a booked date has no account plan any more (2026-12-16): creating from
+        // their own booking is allowed (createEvent checks the booking is theirs).
+        if (req.method === 'POST' && /^\/events\/?$/.test(req.path) && !caller.subscription_plan_id && !req.body?.booking_id) {
             return refuse(res, 'Only the client can create events.');
         }
 

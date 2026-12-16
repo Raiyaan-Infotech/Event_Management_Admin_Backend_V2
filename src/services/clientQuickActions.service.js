@@ -57,7 +57,7 @@ const organisedMenuIds = async (caller) => {
     if (!organised.size) return [];
     const events = await Event.findAll({
         where: { id: { [Op.in]: [...organised.keys()] } },
-        attributes: ['id', 'website_client_id', 'menu_ids', 'event_category_id', 'contact_menu_ids'],
+        attributes: ['id', 'website_client_id', 'subscription_plan_id', 'menu_ids', 'event_category_id', 'contact_menu_ids'],
         raw: true,
     });
     if (!events.length) return [];
@@ -65,9 +65,9 @@ const organisedMenuIds = async (caller) => {
         if (typeof v !== 'string') return v;
         try { return JSON.parse(v); } catch { return null; }
     };
-    const owners = [...new Set(events.map((e) => Number(e.website_client_id)))];
+    // Each event's own plan (per-event plans, 2026-12-16), keyed by event.
     const grants = new Map(await Promise.all(
-        owners.map(async (o) => [o, await clientPortalService.ownerGrantedMenuIds(o)]),
+        events.map(async (e) => [Number(e.id), await clientPortalService.eventGrantedMenuIds(e)]),
     ));
     const allIds = [...new Set([...grants.values()].flat().map(Number))];
     if (!allIds.length) return [];
@@ -78,7 +78,7 @@ const organisedMenuIds = async (caller) => {
     });
     const out = new Set();
     for (const e of events) {
-        const granted = new Set((grants.get(Number(e.website_client_id)) || []).map(Number));
+        const granted = new Set((grants.get(Number(e.id)) || []).map(Number));
         const chosen = new Set((parse(e.menu_ids) || []).map(Number));
         const allowedRaw = parse(e.contact_menu_ids);
         const allowed = Array.isArray(allowedRaw) ? new Set(allowedRaw.map(Number)) : null;
@@ -103,7 +103,8 @@ const availableFor = async (caller) => {
     // contact person — a contact person with no plan of their own got an
     // empty Home before this.
     const [own, organised] = await Promise.all([
-        clientPortalService.ownerGrantedMenuIds(clientId),
+        // Account plan (older accounts) + the plans of the caller's own events.
+        clientPortalService.clientGrantedMenuIds(clientId),
         organisedMenuIds(caller),
     ]);
     const ids = [...new Set([...own, ...organised].map(Number))];

@@ -10354,3 +10354,13 @@ CREATE TABLE IF NOT EXISTS `event_participant_waitlist` (
   KEY `idx_participant_waitlist_host` (`website_client_id`,`created_at`),
   CONSTRAINT `fk_participant_waitlist_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Participants waiting for guest-limit room';
+
+-- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
+-- A fresh database has nothing to reset, so the marker is written here too.
+CREATE TABLE IF NOT EXISTS `data_migrations` (
+  `name` varchar(120) NOT NULL,
+  `applied_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `note` text NULL,
+  PRIMARY KEY (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='One-time data changes run on server start';
+INSERT IGNORE INTO `data_migrations` (`name`, `note`) VALUES ('20261216-reset-free-account-plans', 'fresh install');

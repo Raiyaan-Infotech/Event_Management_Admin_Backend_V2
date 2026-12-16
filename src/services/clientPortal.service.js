@@ -433,6 +433,44 @@ const ownerGrantedMenuIds = async (ownerClientId) => {
     return grantedMenuIds(planId);
 };
 
+/** planId when that plan is active, else 0 — cached with the owner plans. */
+const activePlanId = (planId) => ownerPlanCache.wrap(`plan:${planId}`, async () => {
+    const p = await SubscriptionPlan.findByPk(planId, { attributes: ['id', 'is_active'], raw: true });
+    return Number(p?.is_active) === 1 ? Number(p.id) : 0;
+});
+
+/**
+ * The menus an existing EVENT may show: what ITS OWN plan grants (per-event plans, 2026-11-19 —
+ * an event is booked with its plan; Jamal 2026-12-16: new hosts have no account plan at all).
+ * An older event saved without a plan falls back to its owner's account plan, as before.
+ * [event] needs `subscription_plan_id` and `website_client_id`.
+ */
+const eventGrantedMenuIds = async (event) => {
+    const planId = Number(event?.subscription_plan_id) || 0;
+    if (planId) {
+        const active = await activePlanId(planId);
+        return active ? grantedMenuIds(active) : [];
+    }
+    return event?.website_client_id ? ownerGrantedMenuIds(event.website_client_id) : [];
+};
+
+/** Everything a client's plans grant: their account plan (older accounts) + every plan their own events carry. */
+const clientGrantedMenuIds = async (clientId) => {
+    const [own, plans] = await Promise.all([
+        ownerGrantedMenuIds(clientId),
+        Event.findAll({
+            where: { website_client_id: clientId, subscription_plan_id: { [Op.ne]: null } },
+            attributes: [[Sequelize.fn('DISTINCT', Sequelize.col('subscription_plan_id')), 'subscription_plan_id']],
+            raw: true,
+        }),
+    ]);
+    const perEvent = await Promise.all(plans.map(async (p) => {
+        const active = await activePlanId(Number(p.subscription_plan_id));
+        return active ? grantedMenuIds(active) : [];
+    }));
+    return [...new Set([...own, ...perEvent.flat()].map(Number))];
+};
+
 /**
  * `platform` decides which GROUPS of the granted menus are returned — app
  * features on mobile, portal sections in the portal — not which menus the plan
@@ -500,7 +538,8 @@ const getEventOptionsForPlan = async (clientId, forcedPlanId, { platform = 'webs
     if (!forcedPlanId && !client.subscription_plan_id) {
         return {
             plan: null,
-            reason: 'No subscription plan is assigned to your account yet. Please contact us.',
+            // Plans are per event (2026-12-16): the plan comes with the booked date.
+            reason: 'Book your event date first — you choose the plan for each event when you book its date.',
             categories: [], menus: [], portal_sections: [], app_features: [], templates: [],
         };
     }
@@ -972,4 +1011,4 @@ module.exports = {
     updateMe,
     changeMyPassword,
     deleteMyAccount, getMe, getEventOptions, setFavouriteTemplates,
-    platformFromHeader, grantedMenuIds, ownerGrantedMenuIds, invalidatePlanGrants };
+    platformFromHeader, grantedMenuIds, ownerGrantedMenuIds, eventGrantedMenuIds, clientGrantedMenuIds, invalidatePlanGrants };

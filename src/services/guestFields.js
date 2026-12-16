@@ -304,7 +304,9 @@ const planLimitFor = async (holder, key, transaction) => {
         }),
     ]);
 
-    const candidates = [host?.subscription_plan_id, sub?.subscription_plan_id, holder.subscription_plan_id]
+    // The event's own plan FIRST (per-event plans; Jamal 2026-12-16: new hosts hold no account
+    // plan), then the account's plan / subscription for older events and the phone book.
+    const candidates = [holder.subscription_plan_id, host?.subscription_plan_id, sub?.subscription_plan_id]
         .map(Number).filter(Boolean);
     for (const planId of candidates) {
         // Paranoid model: a soft-deleted plan comes back null and is skipped.

@@ -135,4 +135,103 @@ const summary = async (clientId) => {
     return { reserved_bookings: reserved, total_booked_dates: reserved + events };
 };
 
-module.exports = { listBookings, getBooking, createBooking, getReservedBooking, markUsed, summary };
+/*
+ * Subscription page (Jamal, 2026-12-16): plans are per event, so the page lists every booked
+ * date / event with ITS plan — no account plan. One row per live booking (reserved = no event
+ * yet, used = its event) plus any older event made without a booking (plan read off the event).
+ */
+const PLAN_DETAIL_ATTRS = [
+    'id', 'name', 'short_description', 'billing_cycle', 'currency_code', 'price', 'is_active',
+    'max_guests_per_event', 'max_rsvp_per_event', 'max_photos', 'max_videos', 'storage_limit', 'storage_unit',
+];
+const limitOrNull = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
+
+const eventStage = (e) => {
+    if (!e) return null;
+    if (e.status === 'draft' || e.status === 'cancelled') return e.status;
+    const today = todayStr();
+    const end = e.end_date || e.start_date;
+    if (end && end < today) return 'completed';
+    if (e.start_date && e.start_date <= today) return 'live';
+    return 'upcoming';
+};
+const dateOnly = (v) => (v ? String(v instanceof Date ? v.toISOString() : v).slice(0, 10) : null);
+
+const eventPlans = async (clientId) => {
+    const { SubscriptionPlan } = require('../models');
+    const [bookings, events] = await Promise.all([
+        EventBooking.findAll({ where: { website_client_id: clientId }, order: [['start_date', 'ASC'], ['id', 'ASC']] }),
+        Event.findAll({
+            where: { website_client_id: clientId },
+            attributes: ['id', 'name', 'status', 'start_date', 'end_date', 'subscription_plan_id', 'created_at'],
+            order: [['start_date', 'ASC']],
+        }),
+    ]);
+    const live = bookings.filter((b) => b.status !== 'cancelled');
+    const byId = new Map(events.map((e) => [e.id, e]));
+    const shapeEvent = (e) => (e ? {
+        id: e.id, name: e.name, status: e.status, stage: eventStage({ ...e.get(), start_date: dateOnly(e.start_date), end_date: dateOnly(e.end_date) }),
+        start_date: dateOnly(e.start_date), end_date: dateOnly(e.end_date),
+    } : null);
+
+    const rows = live.map((b) => {
+        const p = present(b);
+        return {
+            key: `b${b.id}`,
+            booking: p,
+            event: b.event_id ? shapeEvent(byId.get(b.event_id)) : null,
+            // reserved = no event yet; event = made into an event; removed = its event was deleted.
+            state: b.status === 'reserved' ? 'reserved' : (byId.has(b.event_id) ? 'event' : 'removed'),
+            plan_id: p.plan.id, plan_name: p.plan.name,
+            amount: p.amount, currency_code: p.currency_code, payment_status: p.payment_status,
+            start_date: p.start_date, end_date: p.end_date, booked_at: p.booked_at,
+        };
+    });
+    const linked = new Set(live.map((b) => b.event_id).filter(Boolean));
+    for (const e of events) {
+        if (linked.has(e.id)) continue;
+        rows.push({
+            key: `e${e.id}`, booking: null, event: shapeEvent(e), state: 'event',
+            plan_id: e.subscription_plan_id ?? null, plan_name: null,
+            amount: null, currency_code: null, payment_status: null,
+            start_date: dateOnly(e.start_date), end_date: dateOnly(e.end_date), booked_at: e.created_at,
+        });
+    }
+    rows.sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)));
+
+    const planIds = [...new Set(rows.map((r) => r.plan_id).filter(Boolean))];
+    const plans = planIds.length
+        ? await SubscriptionPlan.findAll({ where: { id: planIds }, attributes: PLAN_DETAIL_ATTRS, paranoid: false })
+        : [];
+    const features = await Promise.all(plans.map((p) => billing.featuresForPlan(p.id)));
+    const planMap = {};
+    plans.forEach((p, i) => {
+        planMap[p.id] = {
+            id: p.id, name: p.name, short_description: p.short_description, billing_cycle: p.billing_cycle,
+            currency_code: p.currency_code, price: Number(p.price) || 0, is_active: Number(p.is_active) === 1,
+            limits: {
+                guests: limitOrNull(p.max_guests_per_event), rsvps: limitOrNull(p.max_rsvp_per_event),
+                photos: limitOrNull(p.max_photos), videos: limitOrNull(p.max_videos),
+                storage: limitOrNull(p.storage_limit) ? `${p.storage_limit} ${p.storage_unit || 'GB'}` : null,
+            },
+            features: features[i],
+        };
+    });
+    for (const r of rows) if (!r.plan_name && r.plan_id) r.plan_name = planMap[r.plan_id]?.name ?? null;
+
+    const paid = live.filter((b) => b.payment_status === 'paid');
+    return {
+        summary: {
+            booked_dates: live.length + rows.filter((r) => !r.booking).length,
+            events_created: events.length,
+            waiting: live.filter((b) => b.status === 'reserved').length,
+            paid_plans: paid.length,
+            paid_total: Number(paid.reduce((s, b) => s + Number(b.amount || 0), 0).toFixed(2)),
+            currency_code: live[0]?.currency_code || 'INR',
+        },
+        rows,
+        plans: planMap,
+    };
+};
+
+module.exports = { listBookings, getBooking, createBooking, getReservedBooking, markUsed, summary, eventPlans };

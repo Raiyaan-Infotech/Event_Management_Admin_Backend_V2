@@ -322,13 +322,14 @@ const storeMedia = async (event, file, body = {}, replacing = null) => {
     // Every limit and count in ONE round trip (six in a row before — ~2s on
     // production ahead of the upload itself).
     const ownerId = event.website_client_id;
-    const [limit, usedCount, owner, plan, usedStorage] = await Promise.all([
+    const [limit, usedCount, owner, storage] = await Promise.all([
         subscriptionPlanService.getPlanLimit(event.subscription_plan_id, isVideo ? 'max_videos' : 'max_photos'),
         isVideo ? gallery.videosUsedFor(event.id) : gallery.photosUsedFor(event.id),
         WebsiteClient.findByPk(ownerId, { attributes: ['subscription_plan_id', 'company_id'] }),
-        subscriptionPlanService.getClientStoragePlan(ownerId).catch(() => null),
-        gallery.storageUsedFor(ownerId),
+        // Account plan → whole account; no account plan → the event's plan, this event only.
+        gallery.storageFor(ownerId, event),
     ]);
+    const { plan, used: usedStorage } = storage;
 
     // Max Photos / Max Videos — per event, gallery and wishes together.
     const kind = isVideo ? 'video' : 'image';
@@ -345,7 +346,8 @@ const storeMedia = async (event, file, body = {}, replacing = null) => {
         }
     }
 
-    // Max Storage — per account (the event's owner), gallery and wishes together.
+    // Max Storage — gallery and wishes together: per account while the owner holds an account
+    // plan, else per event on the event's own plan (2026-12-16).
     const storageLimit = gallery.storageBytesFor(plan);
     let storageBefore = null;
     if (storageLimit !== null) {

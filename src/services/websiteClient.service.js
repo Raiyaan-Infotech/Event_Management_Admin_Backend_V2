@@ -213,9 +213,9 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
         ...payload,
         vendor_id: resolvedVendorId,
         company_id: resolvedCompanyId,
-        // A new host starts on the free plan (Jamal, 2026-11-18). Decided by the
-        // server — still never taken from the signup body.
-        subscription_plan_id: await require('./subscriptionPlan.service').getFreePlanId(resolvedCompanyId),
+        // No account plan (Jamal, 2026-12-16): every event is booked with its own plan, so a new
+        // host starts with none (was the free plan, 2026-11-18). Never taken from the signup body.
+        subscription_plan_id: null,
         source: 'website',
         email_verified: 0,
         mobile_verified: useSignupCode ? 1 : 0,
@@ -772,9 +772,13 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         // ...or be the organizer the owner named on one: link those events
         // to this account now, so the count below is true.
         const organised = await eventOrganizer.claimForClient(client);
+        // Plans are per event (2026-12-16): new hosts hold no account plan, so a booked date
+        // counts as being a client too.
         const owned = client.subscription_plan_id
             ? 1
-            : organised || await Event.count({ where: { website_client_id: client.id } });
+            : organised
+                || await Event.count({ where: { website_client_id: client.id } })
+                || await require('../models').EventBooking.count({ where: { website_client_id: client.id } });
         if (!owned) {
             throw ApiError.forbidden('This mobile number is not registered as an event organizer.');
         }

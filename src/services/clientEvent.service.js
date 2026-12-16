@@ -925,7 +925,8 @@ const contactResponsibilities = async (event) => {
 const presentOne = async (event, { platform = 'website', isOwner = true } = {}) => {
     const presented = present(event);
 
-    const grantedIds = await clientPortalService.ownerGrantedMenuIds(presented.website_client_id);
+    // The event's OWN plan (per-event plans); an older event without one uses the owner's.
+    const grantedIds = await clientPortalService.eventGrantedMenuIds(presented);
 
     /*
       ── ONE LIST, DECIDED BY THE PLAN AND THE EVENT ─────────────────────
@@ -1356,8 +1357,12 @@ const listEvents = async (clientId, query = {}) => {
     // Actions / Quick View hide a menu that is off, and the event picker
     // offers only the events it is on for (Jamal, 2026-10-26). Started now,
     // awaited after the counts query, so it costs no extra round trip time.
+    // Each event's menus come from ITS plan (per-event plans, 2026-12-16): grants per event,
+    // then one read of every menu any of them grants.
+    const grantsByEventP = Promise.all(rows.map(async (r) => [Number(r.id), new Set((await clientPortalService.eventGrantedMenuIds(r)).map(Number))]))
+        .then((pairs) => new Map(pairs));
     const menuDefsP = ids.length
-        ? clientPortalService.ownerGrantedMenuIds(clientId).then((granted) => (granted.length
+        ? grantsByEventP.then((byEvent) => [...new Set([...byEvent.values()].flatMap((s) => [...s]))]).then((granted) => (granted.length
             ? EventMenu.findAll({
                 where: {
                     id: { [Op.in]: granted },
@@ -1394,12 +1399,14 @@ const listEvents = async (clientId, query = {}) => {
         );
         for (const c of found) counts.set(Number(c.event_id), c);
     }
-    const menuDefs = await menuDefsP;
+    const [menuDefs, grantsByEvent] = await Promise.all([menuDefsP, grantsByEventP]);
     const presented = rows.map((r) => {
         const row = present(r);
         const chosen = new Set(row.menu_ids.map(Number));
         const cat = row.event_category_id ? Number(row.event_category_id) : null;
+        const granted = grantsByEvent.get(Number(row.id)) || new Set();
         row.menu_slugs = menuDefs
+            .filter((m) => granted.has(Number(m.id)))
             .filter((m) => chosen.has(Number(m.id))
                 || (Number(m.is_default) === 1
                     && (!m.event_category_id || !cat || Number(m.event_category_id) === cat)))

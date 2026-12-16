@@ -646,6 +646,8 @@ router.post('/billing/checkout', billingController.checkout);
 // Per-event plans (2026-11-19): book a date with the plan for that event; list booked dates.
 const bookingController = require('../controllers/clientBooking.controller');
 router.get('/bookings/summary', bookingController.summary);
+// Subscription page: every booked date / event with its own plan (2026-12-16).
+router.get('/billing/event-plans', bookingController.eventPlans);
 router.get('/bookings', bookingController.list);
 router.post('/bookings', bookingController.create);
 router.get('/bookings/:id', bookingController.getOne);

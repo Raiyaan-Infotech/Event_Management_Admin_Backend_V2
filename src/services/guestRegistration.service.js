@@ -68,7 +68,7 @@ const rsvpEnabledFor = async (event) => {
             attributes: ['id', 'slug'],
             raw: true,
         }),
-        clientPortalService.ownerGrantedMenuIds(event.website_client_id),
+        clientPortalService.eventGrantedMenuIds(event),
     ]);
     const rsvpIds = onEvent.filter((m) => /^rsvp(-\d+)?$/.test(m.slug)).map((m) => Number(m.id));
     if (!rsvpIds.length) return false;
@@ -877,7 +877,7 @@ const eventIdOf = (raw) => {
  * `can_respond` is the one-time rule stated once, here, so the app never has
  * to re-derive it: true only while no answer is on the row.
  */
-const RSVP_EVENT_ATTRS = ['id', 'website_client_id', 'menu_ids', 'event_category_id', 'end_date', 'rsvp_settings'];
+const RSVP_EVENT_ATTRS = ['id', 'website_client_id', 'subscription_plan_id', 'menu_ids', 'event_category_id', 'end_date', 'rsvp_settings'];
 
 const getMyRsvp = async (clientId, rawEventId, viewer = null) => {
     const eventId = eventIdOf(rawEventId);
@@ -1079,7 +1079,7 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
     }
 
     const event = await Event.findByPk(eventId, {
-        attributes: ['id', 'website_client_id', 'menu_ids', 'event_category_id', 'end_date', 'rsvp_settings'],
+        attributes: ['id', 'website_client_id', 'subscription_plan_id', 'menu_ids', 'event_category_id', 'end_date', 'rsvp_settings'],
     });
     const settings = rsvpSettings.settingsOf(event);
     if (!(await rsvpEnabledFor(event)) || !settings.enabled) {

@@ -1086,6 +1086,7 @@ const checkout = async (clientId, body = {}) => {
 
 module.exports = {
     getOverview,
+    featuresForPlan,
     getAvailablePlans,
     checkout,
     findPickablePlan,

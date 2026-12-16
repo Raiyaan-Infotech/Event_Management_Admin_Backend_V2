@@ -20,6 +20,11 @@ async function startServer() {
     // invitation_sends.payload + template_code (2026-12-15). Awaited: the model reads them.
     await require('./database/ensureInvitationSendPayload').ensureInvitationSendPayload().catch((e) =>
       console.error('Invitation send schema check failed:', e.message));
+    // Per-event plans (2026-12-16): ONE-TIME reset of existing clients' account Free plan
+    // (events keep their plan). Awaited so no request sees a half-done reset.
+    await require('./database/ensurePerEventPlans').ensurePerEventPlans()
+      .then((r) => { if (r) console.log('Per-event plans reset:', JSON.stringify(r)); })
+      .catch((e) => console.error('Per-event plans reset failed:', e.message));
 
 
     const server = http.createServer(app);

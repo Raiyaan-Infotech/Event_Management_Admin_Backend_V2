@@ -1,5 +1,5 @@
 const {
-    Sequelize, EventGalleryItem, EventGalleryCategory, EventGalleryAlbum, Event, EventParticipant, WebsiteClient, EventWish, EventWishComment,
+    Sequelize, EventGalleryItem, EventGalleryCategory, EventGalleryAlbum, Event, EventParticipant, WebsiteClient, EventWish, EventWishComment, SubscriptionPlan,
 } = require('../models');
 const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
@@ -208,6 +208,39 @@ const storageUsedFor = async (clientId) => {
     return Number(galleryBytes || 0) + Number(wishBytes || 0) + Number(replyBytes || 0);
 };
 
+/** Bytes stored on ONE event (gallery + wishes + organizer photo replies). */
+const eventStorageUsedFor = async (eventId) => {
+    const where = { event_id: eventId };
+    const [galleryBytes, wishBytes, replyBytes] = await Promise.all([
+        EventGalleryItem.sum('size_bytes', { where }),
+        EventWish.sum('size_bytes', { where }),
+        EventWishComment.sum('size_bytes', { where }),
+    ]);
+    return Number(galleryBytes || 0) + Number(wishBytes || 0) + Number(replyBytes || 0);
+};
+
+/**
+ * The storage limit and what counts against it, for an upload / usage read on [event].
+ * An account that still holds an account plan (older paid accounts): that plan, counted across
+ * the whole account, as before. No account plan (plans are per event, Jamal 2026-12-16): the
+ * EVENT's plan, counted on that event only. All four reads go together — one round trip.
+ * Returns { plan, used } — plan = { storage_limit, storage_unit } or null (no limit).
+ */
+const storageFor = async (ownerId, event) => {
+    const eventPlanId = Number(event?.subscription_plan_id) || 0;
+    const [accountPlan, accountUsed, eventPlan, eventUsed] = await Promise.all([
+        subscriptionPlanService.getClientStoragePlan(ownerId).catch(() => null),
+        storageUsedFor(ownerId),
+        eventPlanId
+            ? SubscriptionPlan.findByPk(eventPlanId, { attributes: ['id', 'storage_limit', 'storage_unit'] }).catch(() => null)
+            : null,
+        event?.id ? eventStorageUsedFor(event.id) : 0,
+    ]);
+    if (accountPlan) return { plan: accountPlan, used: accountUsed };
+    if (eventPlan) return { plan: eventPlan, used: eventUsed };
+    return { plan: null, used: accountUsed };
+};
+
 /** Photos on one event, gallery + Wed Wishes — what "Max Photos" counts. */
 const photosUsedFor = async (eventId) => {
     const [galleryPhotos, wishPhotos, replyPhotos] = await Promise.all([
@@ -282,15 +315,16 @@ const getUsage = async (clientId, eventId, resolved = null) => {
     // Storage and plan belong to the event's OWNER, not to whoever is looking:
     // a participant reading the gallery must see the host's quota, not their own.
     const ownerId = event.website_client_id ?? clientId;
-    const [limits, photos, videos, storageUsed, plan] = await Promise.all([
+    const [limits, photos, videos, storage] = await Promise.all([
         // The plan the EVENT was created under, matching how the guest limit is
         // read — an event keeps the limits it was built against.
         subscriptionPlanService.getPlanLimits(event.subscription_plan_id, ['max_photos', 'max_videos']),
         photosUsedFor(event.id),
         videosUsedFor(event.id),
-        storageUsedFor(ownerId),
-        subscriptionPlanService.getClientStoragePlan(ownerId).catch(() => null),
+        // Account plan → whole account; no account plan → the event's plan, this event only.
+        storageFor(ownerId, event),
     ]);
+    const { plan, used: storageUsed } = storage;
     const maxPhotos = limits.max_photos;
     const maxVideos = limits.max_videos;
     const storageLimit = storageBytesFor(plan);
@@ -801,16 +835,16 @@ const uploadItem = async (clientId, eventId, file, body = {}, short = null) => {
     // are read even when a limit turns out to be off — a cheap COUNT is far
     // cheaper than waiting for the limit first.
     //
-    // Storage is an ACCOUNT limit, so it is read from the client's CURRENT plan
-    // rather than the event's — it is the account that holds the bytes.
+    // Storage: the account's plan across the account while it holds one; otherwise the
+    // event's own plan, counted on this event (plans are per event, 2026-12-16).
     const planId = event.subscription_plan_id;
-    const [countLimit, usedCount, client, plan, usedStorage] = await Promise.all([
+    const [countLimit, usedCount, client, storage] = await Promise.all([
         subscriptionPlanService.getPlanLimit(planId, isImage ? 'max_photos' : 'max_videos'),
         isImage ? photosUsedFor(event.id) : videosUsedFor(event.id),
         WebsiteClient.findByPk(clientId, { attributes: ['subscription_plan_id', 'company_id'] }),
-        subscriptionPlanService.getClientStoragePlan(clientId).catch(() => null),
-        storageUsedFor(clientId),
+        storageFor(clientId, event),
     ]);
+    const { plan, used: usedStorage } = storage;
 
     let countBefore = null;
     if (countLimit !== null) {
@@ -1171,6 +1205,8 @@ module.exports = {
     VIDEO_MIMES,
     getUsage,
     storageUsedFor,
+    storageFor,
+    eventStorageUsedFor,
     storageBytesFor,
     photosUsedFor,
     videosUsedFor,

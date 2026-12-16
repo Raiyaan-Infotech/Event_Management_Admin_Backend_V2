@@ -62,8 +62,10 @@ const notifyHost = async (event) => {
         const owner = await WebsiteClient.findByPk(event.website_client_id, { attributes: ['id', 'name', 'email', 'subscription_plan_id'] });
         if (owner) {
             const { SubscriptionPlan } = require('../models');
-            const plan = owner.subscription_plan_id
-                ? await SubscriptionPlan.findByPk(owner.subscription_plan_id, { attributes: ['max_guests_per_event'] }).catch(() => null)
+            // The event's own plan first (per-event plans), else the owner's account plan.
+            const planId = event.subscription_plan_id || owner.subscription_plan_id;
+            const plan = planId
+                ? await SubscriptionPlan.findByPk(planId, { attributes: ['max_guests_per_event'] }).catch(() => null)
                 : null;
             const mail = require('./notificationEmail.service');
             mail.notifyClient(n <= 1 ? 'guest_limit_reached' : 'registration_pending', owner, {

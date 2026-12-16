@@ -60,7 +60,7 @@ const eventsForNumber = async (national, vendorId) => {
         ),
         attributes: [
             'id', 'website_client_id', 'company_id', 'organizer', 'organizer_image',
-            'contact_phone', 'organizer_client_id',
+            'contact_phone', 'organizer_client_id', 'subscription_plan_id',
         ],
         order: [['id', 'DESC']],
     });
@@ -157,6 +157,7 @@ const contactPersonFor = async (mobile, vendorId) => {
         photo: newest.organizer_image || null,
         events: events.length,
         ownerId: Number(newest.website_client_id) || null,
+        planId: Number(newest.subscription_plan_id) || null,
     };
 };
 
@@ -172,8 +173,10 @@ const ownerPlanOf = async (cp) => {
         attributes: ['id', 'subscription_plan_id'],
         raw: true,
     });
-    if (!owner?.subscription_plan_id) return null;
-    return SubscriptionPlan.findByPk(owner.subscription_plan_id, {
+    // Plans are per event (2026-12-16): an owner with no account plan shows the event's own plan.
+    const planId = owner?.subscription_plan_id || cp.planId;
+    if (!planId) return null;
+    return SubscriptionPlan.findByPk(planId, {
         attributes: ['id', 'name', 'plan_code'],
         raw: true,
     });

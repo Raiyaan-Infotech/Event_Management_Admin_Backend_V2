@@ -11,4 +11,6 @@ const create = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, result, result.transaction ? 'Date booked — payment details saved' : 'Date booked', 201);
 });
 
-module.exports = { list, summary, getOne, create };
+const eventPlans = asyncHandler(async (req, res) => ApiResponse.success(res, await service.eventPlans(req.websiteClient.id)));
+
+module.exports = { list, summary, getOne, create, eventPlans };
