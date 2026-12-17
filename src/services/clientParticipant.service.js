@@ -101,8 +101,12 @@ const present = (guest) => {
         // A boolean, never the id — the id names another person's account.
         has_joined: Boolean(plain.participant_client_id),
         access: accessOf(plain),
-        // Invitation sent (to them or their guest row) or they joined.
-        invite_status: plain.participant_client_id || plain.invited_at || plain.guest?.invited_at ? 'invited' : 'pending',
+        // 'direct' = joined by scanning the event QR with no guest row behind
+        // them — nobody invited them (Jamal, 2026-12-17: "Direct Join").
+        // Otherwise: invitation sent (to them or their guest row) or they joined.
+        invite_status: plain.participant_client_id && !plain.guest_id && plain.invite_source === 'qr'
+            ? 'direct'
+            : plain.participant_client_id || plain.invited_at || plain.guest?.invited_at ? 'invited' : 'pending',
         participant_client_id: undefined,
         side,
         rsvp_side: side,
