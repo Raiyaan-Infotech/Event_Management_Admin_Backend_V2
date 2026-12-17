@@ -58,6 +58,9 @@ async function startServer() {
       // Push Notifications → Audience tables (2026-12-04), created only when missing.
       require('./database/ensurePushAudience').ensurePushAudience().catch((e) =>
         console.error('Push audience schema check failed:', e.message));
+      // guests.source += 'qr' (2026-12-16) — QR self-registrations.
+      require('./database/ensureGuestQrSource').ensureGuestQrSource().catch((e) =>
+        console.error('Guest source check failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }

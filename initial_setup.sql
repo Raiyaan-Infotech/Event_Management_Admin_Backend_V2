@@ -1485,7 +1485,7 @@ CREATE TABLE IF NOT EXISTS `guests` (
   `rsvp_responded_at` datetime DEFAULT NULL COMMENT 'UTC',
   `rsvp_hidden` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'Hide Response: out of the main RSVP list, kept',
   `rsvp_hidden_reason` varchar(60) DEFAULT NULL,
-  `source` enum('manual','import') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manual',
+  `source` enum('manual','import','qr') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manual',
   `invited_at` datetime DEFAULT NULL COMMENT 'UTC, when the invitation was sent. NULL = not invited yet',
   `migrated_from_guest_id` int unsigned DEFAULT NULL COMMENT 'event_guests.id this row was moved from (§581)',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,

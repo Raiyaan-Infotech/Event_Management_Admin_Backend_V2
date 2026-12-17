@@ -23,7 +23,12 @@ const notificationTrigger = require('./notificationTrigger.service');
 
 /** Product rule, deliberately not a plan column: nobody sells a bigger photo. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB (Jamal, 2026-11-05; was 2 MB)
-const MAX_VIDEO_BYTES = 5 * 1024 * 1024;
+/**
+ * Largest video for Media and Wed Wishes: 25 MB (Jamal, 2026-12-17; was 5 MB
+ * while the portal said 25). Config: VIDEO_MAX_MB in the server .env. The
+ * portal and app read it from the API (`max_video_bytes`).
+ */
+const MAX_VIDEO_BYTES = (Number(process.env.VIDEO_MAX_MB) > 0 ? Number(process.env.VIDEO_MAX_MB) : 25) * 1024 * 1024;
 
 /** Shorts (2026-10-23): a vertical clip of up to a minute and 10 MB. */
 const MAX_SHORT_BYTES = 10 * 1024 * 1024;

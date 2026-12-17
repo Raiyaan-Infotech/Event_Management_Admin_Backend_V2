@@ -96,7 +96,7 @@ module.exports = (sequelize) => {
 
         /** How the guest got into the phone book. */
         source: {
-            type: DataTypes.ENUM('manual', 'import'),
+            type: DataTypes.ENUM('manual', 'import', 'qr'),
             allowNull: false,
             defaultValue: 'manual',
         },

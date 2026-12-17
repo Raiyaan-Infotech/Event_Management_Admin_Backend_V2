@@ -688,7 +688,7 @@ const guestForMobile = async (hostId, mobile, transaction, eventId = null) => {
  * join / Add Participant is refused (Jamal's choice). Run it inside the
  * caller's transaction so the participant is not saved without its guest.
  */
-const ensureEventGuest = async (hostId, eventId, person, { transaction, companyId = null, message } = {}) => {
+const ensureEventGuest = async (hostId, eventId, person, { transaction, companyId = null, message, source = 'manual' } = {}) => {
     const found = await findByMobile(hostId, person.mobile, { transaction, eventId });
     if (found) return found;
 
@@ -717,7 +717,8 @@ const ensureEventGuest = async (hostId, eventId, person, { transaction, companyI
         relationship: person.relationship ? String(person.relationship).slice(0, 60) : null,
         relationship_option_id: person.relationship_option_id || null,
         photo: person.photo ? String(person.photo).slice(0, 500) : null,
-        source: 'manual',
+        // 'qr' = they registered themselves by scanning the event QR (2026-12-16).
+        source: ['manual', 'import', 'qr'].includes(source) ? source : 'manual',
     }, { transaction });
 };
 

@@ -611,6 +611,7 @@ const join = async (client, payload = {}, opts = {}) => {
             if (!existing.guest_id && !alreadyJoined) {
                 const g = await guestService.ensureEventGuest(event.website_client_id, event.id, asGuest, {
                     transaction, companyId: event.company_id ?? null, message: fullMessage,
+                    source: (opts.source || 'qr') === 'qr' ? 'qr' : 'manual',
                 });
                 fields.guest_id = g.id;
             }
@@ -629,6 +630,8 @@ const join = async (client, payload = {}, opts = {}) => {
             });
             const eventGuest = await guestService.ensureEventGuest(event.website_client_id, event.id, asGuest, {
                 transaction, companyId: event.company_id ?? null, message: fullMessage,
+                // A QR scan made this guest; an invitation link keeps 'manual'.
+                source: (opts.source || 'qr') === 'qr' ? 'qr' : 'manual',
             });
             return EventParticipant.create({
                 ...fields,
@@ -657,8 +660,24 @@ const join = async (client, payload = {}, opts = {}) => {
     if (fields.photo && !client.avatar_url) {
         clientUpdates.avatar_url = fields.photo;
     }
+    // Email and gender given on a join become the account's when it has none,
+    // so the NEXT event's form is prefilled (Jamal's live run, 2026-12-16: the
+    // second QR join came up with no email and no gender). Never overwritten.
+    if (fields.email && !String(client.email || '').trim()) {
+        // Emails are unique per vendor: skip it when another account has it.
+        const taken = await WebsiteClient.count({
+            where: { vendor_id: client.vendor_id, email: fields.email, id: { [Op.ne]: client.id } },
+            paranoid: false,
+        });
+        if (!taken) clientUpdates.email = fields.email;
+    }
+    if (fields.gender && !client.gender) {
+        clientUpdates.gender = fields.gender;
+    }
     if (Object.keys(clientUpdates).length > 0) {
-        await WebsiteClient.update(clientUpdates, { where: { id: client.id }, hooks: false });
+        // The join is already saved; a profile top-up must not turn it into an error.
+        await WebsiteClient.update(clientUpdates, { where: { id: client.id }, hooks: false })
+            .catch((e) => logger.error?.('[guestRegistration.join] account update skipped:', e.message));
     }
 
     if (writeAnswer && fields.response_type !== 'none') {
