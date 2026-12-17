@@ -13,6 +13,7 @@ const { isVendorAuthenticated } = require('../middleware/vendorAuth');
 const { isClientAuthenticated } = require('../middleware/clientAuth');
 const { checkApprovalRequired } = require('../middleware/approval');
 const { asyncHandler } = require('../utils/helpers');
+const { authLimiter, codeLimiter } = require('../middleware/rateLimit');
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -24,9 +25,9 @@ const upload = multer({
 });
 
 // ─── Client Portal Auth (public) ──────────────────────────────────────────────
-router.post('/client/auth/handoff',         vendorClientAuthController.clientHandoff);
-router.post('/client/auth/forgot-password', vendorClientAuthController.clientForgotPassword);
-router.post('/client/auth/reset-password',  vendorClientAuthController.clientResetPassword);
+router.post('/client/auth/handoff',         authLimiter, vendorClientAuthController.clientHandoff);
+router.post('/client/auth/forgot-password', authLimiter, vendorClientAuthController.clientForgotPassword);
+router.post('/client/auth/reset-password',  codeLimiter, vendorClientAuthController.clientResetPassword);
 
 // ─── Client Portal Auth (protected — client JWT) ──────────────────────────────
 router.post('/client/auth/logout',          isClientAuthenticated, vendorClientAuthController.clientLogout);
@@ -35,11 +36,11 @@ router.put('/client/auth/profile',          isClientAuthenticated, vendorClientA
 router.put('/client/auth/change-password',  isClientAuthenticated, vendorClientAuthController.changeClientPassword);
 router.get('/client/subscription/plans',    isClientAuthenticated, vendorSubscriptionController.getClientPlans);
 // ─── Vendor Portal Auth (public) ─────────────────────────────────────────────
-router.post('/auth/login',           vendorController.login);
+router.post('/auth/login',           authLimiter, vendorController.login);
 router.post('/auth/logout',          vendorController.logout);
-router.post('/auth/forgot-password', vendorController.forgotPassword);
-router.post('/auth/reset-password',  vendorController.resetPassword);
-router.post('/auth/handoff',         vendorController.handoff);
+router.post('/auth/forgot-password', authLimiter, vendorController.forgotPassword);
+router.post('/auth/reset-password',  codeLimiter, vendorController.resetPassword);
+router.post('/auth/handoff',         authLimiter, vendorController.handoff);
 
 // ─── Vendor Portal — protected (vendor JWT) ───────────────────────────────────
 router.get('/auth/me',               isVendorAuthenticated, vendorController.me);

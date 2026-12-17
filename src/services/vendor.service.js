@@ -5,7 +5,7 @@ const emailSenderService = require('./emailSender.service');
 const mediaService = require('./media.service');
 const { validateVendorContactFields, validateVendorPasswordChange } = require('../utils/vendorValidation');
 
-const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString();
+const generateOTP = () => require('crypto').randomInt(100000, 1000000).toString();
 
 const MODEL_NAME = 'Vendor';
 

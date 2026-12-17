@@ -99,7 +99,7 @@ const getPublicLanguages = asyncHandler(async (req, res) => {
 // progress genuinely matters.
 //
 // EventSource cannot set custom headers, so company scoping falls back to the
-// `company_id` query param (already supported by optionalCompanyAuth) or the
+// `company_id` query param (already supported by websiteBuilderAccess) or the
 // auth cookie. Not wrapped in asyncHandler — this writes the response stream
 // itself rather than returning an ApiResponse.
 const autoTranslateContentStream = async (req, res) => {

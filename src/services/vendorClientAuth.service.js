@@ -63,7 +63,7 @@ const forgotPassword = async (email) => {
     if (client.login_access !== 1) throw ApiError.forbidden('Login access is not enabled for this account.');
 
     // Generate a 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = require('crypto').randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
     await client.update({ reset_token: otp, reset_token_expires_at: expiresAt });
     return { otp, clientName: client.name };

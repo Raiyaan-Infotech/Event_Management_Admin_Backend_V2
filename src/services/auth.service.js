@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { User, Role, Permission, Company, RefreshToken, Setting } = require("../models");
 const logger = require("../utils/logger");
 const ApiError = require("../utils/apiError");
@@ -7,8 +8,41 @@ const mediaService = require("./media.service");
 /**
  * Generate 6-digit OTP
  */
-const generateOTP = () => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
+
+/**
+ * Wrong reset-code guesses per email. After MAX_RESET_ATTEMPTS the code is
+ * burned (cleared in the DB) and a new one has to be requested, so the
+ * 6-digit code cannot be brute-forced inside its 10 minutes. Kept in memory:
+ * the backend is one process, and a restart only resets the count, never the
+ * code's expiry. The route-level codeLimiter caps guesses per IP as well.
+ */
+const MAX_RESET_ATTEMPTS = 5;
+const resetAttempts = new Map();
+
+const checkResetCode = async (user, otp) => {
+  const key = String(user.email).toLowerCase();
+  const code = typeof otp === "string" || typeof otp === "number" ? String(otp).trim() : "";
+  if (!user.password_reset_token || !user.password_reset_expires) {
+    throw ApiError.badRequest("Invalid or expired OTP. Please request a new one.");
+  }
+  if (new Date(user.password_reset_expires) < new Date()) {
+    resetAttempts.delete(key);
+    throw ApiError.badRequest("OTP has expired");
+  }
+  const a = Buffer.from(code);
+  const b = Buffer.from(String(user.password_reset_token));
+  const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (ok) return;
+
+  const attempts = (resetAttempts.get(key) || 0) + 1;
+  if (attempts >= MAX_RESET_ATTEMPTS) {
+    resetAttempts.delete(key);
+    await user.update({ password_reset_token: null, password_reset_expires: null });
+    throw ApiError.badRequest("Too many wrong codes. Please request a new OTP.");
+  }
+  resetAttempts.set(key, attempts);
+  throw ApiError.badRequest("Invalid OTP");
 };
 
 const isBlankPassword = (value) =>
@@ -343,6 +377,7 @@ const forgotPassword = async (email) => {
       password_reset_token: otp,
       password_reset_expires: otpExpires,
     });
+    resetAttempts.delete(String(user.email).toLowerCase());
 
     logger.logActivity(
       user.id,
@@ -384,13 +419,7 @@ const verifyResetOTP = async (email, otp) => {
       throw ApiError.badRequest("Invalid email or OTP");
     }
 
-    if (user.password_reset_token !== otp) {
-      throw ApiError.badRequest("Invalid OTP");
-    }
-
-    if (user.password_reset_expires < new Date()) {
-      throw ApiError.badRequest("OTP has expired");
-    }
+    await checkResetCode(user, otp);
 
     return { success: true, message: "OTP verified successfully" };
   } catch (error) {
@@ -410,19 +439,14 @@ const resetPassword = async (email, otp, newPassword) => {
       throw ApiError.badRequest("Invalid email or OTP");
     }
 
-    if (user.password_reset_token !== otp) {
-      throw ApiError.badRequest("Invalid OTP");
-    }
-
-    if (user.password_reset_expires < new Date()) {
-      throw ApiError.badRequest("OTP has expired");
-    }
+    await checkResetCode(user, otp);
 
     await user.update({
       password: newPassword,
       password_reset_token: null,
       password_reset_expires: null,
     });
+    resetAttempts.delete(String(user.email).toLowerCase());
 
     logger.logActivity(
       user.id,

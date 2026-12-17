@@ -2,43 +2,66 @@ const express = require('express');
 const controller = require('../controllers/companyWebsiteBuilder.controller');
 const translationController = require('../controllers/websiteBuilderTranslation.controller');
 const router = express.Router();
-const jwt = require('jsonwebtoken');
+const { isAuthenticated } = require('../middleware/auth');
 
-const optionalCompanyAuth = (req, res, next) => {
-  let token = null;
-  const authHeader = req.headers.authorization || req.headers['authorization'];
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.substring(7);
-  } else if (req.cookies && req.cookies.access_token) {
-    token = req.cookies.access_token;
+/**
+ * Who may touch the website builder, and for which company.
+ *
+ * READS of published content stay open: the rendered websites and the client
+ * portal read theme/pages/sliders without an admin session, and the company
+ * they ask for comes from `x-company-id` / `?company_id=` (default 1).
+ *
+ * WRITES, and the reads in PRIVATE_GETS, need a signed-in ADMIN user
+ * (`isAuthenticated` loads the users row, so vendor / staff / client /
+ * contact-person tokens, which carry no userId, are refused). The company is
+ * then the user's own; only developer and super_admin may pick another one
+ * with the header. Before this, any token signed with the access secret
+ * (including a client who signed up on a public site) could write to any
+ * company, and contact-form messages were readable by anyone.
+ */
+const PRIVILEGED_ROLES = new Set(['developer', 'super_admin']);
+const PRIVATE_GETS = [
+  /^\/contact-messages(\/|$)/,
+  /^\/content-translations\/auto-translate(\/|$)/,
+];
+
+const requestedCompanyId = (req) => {
+  const parsed = parseInt(req.headers['x-company-id'] || req.query?.company_id, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const scopeToAdminCompany = (req, res, next) => {
+  const user = req.user;
+  const isPrivileged = PRIVILEGED_ROLES.has(user.role?.slug);
+  const requested = requestedCompanyId(req);
+  if (isPrivileged) {
+    req.companyId = requested || user.company_id || 1;
+    return next();
   }
-
-  if (token) {
-    try {
-      const decoded = jwt.verify(token, process.env.ACCESS_TOKEN_SECRET || 'eventinvite_access_secret_key_change_in_production');
-      req.user = decoded;
-    } catch {
-      // ignore expired/invalid token
-    }
+  if (!user.company_id) {
+    return res.status(403).json({ success: false, message: 'Your account is not linked to a company.' });
   }
-
-  const headerCompanyId = req.headers['x-company-id'] || req.query?.company_id;
-  let parsedId = parseInt(headerCompanyId, 10);
-  if (!parsedId || isNaN(parsedId)) {
-    parsedId = req.user?.company_id ? parseInt(req.user.company_id, 10) : 1;
+  if (requested && requested !== Number(user.company_id)) {
+    return res.status(403).json({ success: false, message: 'You can only manage your own company website.' });
   }
-  req.companyId = parsedId && !isNaN(parsedId) ? parsedId : 1;
-
-  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-    if (!req.user) {
-      return res.status(401).json({ success: false, message: 'Authentication required. Please login.' });
-    }
-  }
-
+  req.companyId = Number(user.company_id);
   next();
 };
 
-router.use(optionalCompanyAuth);
+const websiteBuilderAccess = (req, res, next) => {
+  const isWrite = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method);
+  const isPrivateRead = PRIVATE_GETS.some((re) => re.test(req.path));
+  if (!isWrite && !isPrivateRead) {
+    req.companyId = requestedCompanyId(req) || 1;
+    return next();
+  }
+  isAuthenticated(req, res, (err) => {
+    if (err) return next(err);
+    scopeToAdminCompany(req, res, next);
+  });
+};
+
+router.use(websiteBuilderAccess);
 
 // Website Builder Content Translations (per-section, per-language field values)
 router.get('/translations/languages', translationController.getBuilderLanguages);

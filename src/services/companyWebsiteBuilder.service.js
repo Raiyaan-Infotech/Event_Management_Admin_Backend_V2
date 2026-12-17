@@ -1,7 +1,19 @@
 const { sequelize, Sequelize, ColorPalette } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { cleanHtml } = require('../utils/sanitizeHtml');
 const { QueryTypes } = Sequelize;
+
+// Rich-text columns rendered as raw HTML on the public site: cleaned on every
+// write and every read, so rows saved before cleaning existed are safe too.
+const HTML_COLUMNS = { pages: ['content'] };
+const cleanHtmlColumns = (tableKey, record) => {
+  const cols = HTML_COLUMNS[tableKey];
+  if (!cols || !record) return record;
+  const out = { ...record };
+  cols.forEach((col) => { if (typeof out[col] === 'string') out[col] = cleanHtml(out[col]); });
+  return out;
+};
 
 const TABLE_S3_FOLDERS = {
   website: 'website-builder/website',
@@ -321,7 +333,7 @@ const upsertSingleton = async (tableKey, companyId, rawPayload = {}, pageSlug = 
   const table = await requireTable(tableKey);
   const allowed = TABLE_COLUMNS[tableKey] || [];
   
-  const payload = await processRecordBase64Images(rawPayload, tableKey);
+  const payload = cleanHtmlColumns(tableKey, await processRecordBase64Images(rawPayload, tableKey));
   const targetPageSlug = pageSlug || payload.page_slug || payload.page || 'home';
   const existing = await getSingleton(tableKey, companyId, targetPageSlug);
   const updates = {};
@@ -371,7 +383,7 @@ const getList = async (tableKey, companyId, extraWhere = '', replacements = {}) 
     `SELECT * FROM ${table} WHERE company_id = :companyId AND website_id = :websiteId ${extraWhere} ORDER BY ${sort}`,
     { replacements: { companyId, websiteId: website.id, ...replacements }, type: QueryTypes.SELECT }
   );
-  const records = rows.map(normalizeRecord);
+  const records = rows.map(normalizeRecord).map((rec) => cleanHtmlColumns(tableKey, rec));
   return Promise.all(records.map((rec) => processRecordBase64Images(rec, tableKey)));
 };
 
@@ -379,7 +391,7 @@ const createListItem = async (tableKey, companyId, rawPayload = {}, extraObj = {
   const website = await getWebsite(companyId);
   const table = await requireTable(tableKey);
   const allowed = TABLE_COLUMNS[tableKey] || [];
-  const payload = await processRecordBase64Images(rawPayload, tableKey);
+  const payload = cleanHtmlColumns(tableKey, await processRecordBase64Images(rawPayload, tableKey));
 
   const data = {};
   allowed.forEach((col) => {
@@ -407,7 +419,7 @@ const createListItem = async (tableKey, companyId, rawPayload = {}, extraObj = {
 const updateListItem = async (tableKey, id, companyId, rawPayload = {}) => {
   const table = await requireTable(tableKey);
   const allowed = TABLE_COLUMNS[tableKey] || [];
-  const payload = await processRecordBase64Images(rawPayload, tableKey);
+  const payload = cleanHtmlColumns(tableKey, await processRecordBase64Images(rawPayload, tableKey));
 
   const updates = {};
   allowed.forEach((col) => {
@@ -458,6 +470,7 @@ const replaceList = async (tableKey, companyId, rawItems = []) => {
 };
 
 module.exports = {
+  cleanHtmlColumns,
   TABLES,
   hasTable,
   ensureWebsite,

@@ -18,7 +18,12 @@ const { Op } = Sequelize;
  * Times are kept from the FIRST open / click.
  */
 
-const secret = () => process.env.INVITE_TRACK_SECRET || process.env.ACCESS_TOKEN_SECRET || 'invite-track-dev';
+// No built-in fallback: a public default would let anyone forge tracking tokens.
+const secret = () => {
+    const value = process.env.INVITE_TRACK_SECRET || process.env.ACCESS_TOKEN_SECRET;
+    if (!value) throw new Error('INVITE_TRACK_SECRET / ACCESS_TOKEN_SECRET is not set');
+    return value;
+};
 const sign = (text) => crypto.createHmac('sha256', secret()).update(String(text)).digest('base64url').slice(0, 22);
 
 const tokenFor = (id) => `${Number(id)}.${sign(`inv:${Number(id)}`)}`;

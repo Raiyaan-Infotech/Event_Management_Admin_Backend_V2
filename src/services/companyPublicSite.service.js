@@ -2,7 +2,7 @@
  * Public (unauthenticated) read model for a company's rendered website.
  *
  * Everything else in the website-builder API is addressed by `x-company-id`
- * (see optionalCompanyAuth in companyWebsiteBuilder.routes.js), which is fine
+ * (see websiteBuilderAccess in companyWebsiteBuilder.routes.js), which is fine
  * for the admin preview but useless for a real site: a visitor on acme.com
  * cannot be expected to send a company id. This module resolves the tenant
  * from the HTTP Host instead, and returns the whole site in ONE payload.
@@ -13,6 +13,7 @@
  * query is issued in parallel and the result is cacheable as a unit.
  */
 const { sequelize, Sequelize } = require('../models');
+const { cleanHtml } = require('../utils/sanitizeHtml');
 const { QueryTypes } = Sequelize;
 const translationService = require('./websiteBuilderTranslation.service');
 
@@ -298,6 +299,11 @@ const getSiteBundle = async ({ host, slug, companyId, languageCode }) => {
 
   singletonEntries.forEach(([name], i) => { bundle[name] = (singletonResults[i] || [])[0] || {}; });
   listEntries.forEach(([name], i) => { bundle[name] = listResults[i] || []; });
+  // Page bodies are rendered as raw HTML by the site; clean them on the way out
+  // as well, so content saved before cleaning existed cannot run scripts.
+  bundle.pages = (bundle.pages || []).map((row) => (
+    row && typeof row.content === 'string' ? { ...row, content: cleanHtml(row.content) } : row
+  ));
   rawEntries.forEach(([name], i) => { bundle[name] = rawResults[i] || []; });
   rawSingletonEntries.forEach(([name], i) => { bundle[name] = (rawSingletonResults[i] || [])[0] || {}; });
 
