@@ -4,6 +4,7 @@ const {
     WebsiteClient,
     SubscriptionPlan,
     SubscriptionPlanMenu,
+    EventCategory,
     EventMenu,
     ClientSubscription,
     ClientSubscriptionEvent,
@@ -700,6 +701,8 @@ const getAvailablePlans = async (clientId) => {
         },
         // + the limits, for the Book Event → Select Plan cards ("Up to 10 events").
         attributes: [...PLAN_ATTRS, 'max_events', 'max_guests_per_event'],
+        // + the category, for the Select Plan screen's category tabs (Jamal 2026-12-17).
+        include: [{ model: EventCategory, as: 'category', attributes: ['id', 'name', 'sort_order'], required: false }],
         order: [['sort_order', 'ASC'], ['price', 'ASC'], ['id', 'ASC']],
     });
 
