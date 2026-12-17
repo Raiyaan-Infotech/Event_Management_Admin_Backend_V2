@@ -61,6 +61,9 @@ async function startServer() {
       // guests.source += 'qr' (2026-12-16) — QR self-registrations.
       require('./database/ensureGuestQrSource').ensureGuestQrSource().catch((e) =>
         console.error('Guest source check failed:', e.message));
+      // event_join_requests (2026-12-17) — private-event join requests.
+      require('./database/ensureEventJoinRequests').ensureEventJoinRequests().catch((e) =>
+        console.error('Join requests table check failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }

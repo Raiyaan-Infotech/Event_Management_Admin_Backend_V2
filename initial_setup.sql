@@ -10355,6 +10355,27 @@ CREATE TABLE IF NOT EXISTS `event_participant_waitlist` (
   CONSTRAINT `fk_participant_waitlist_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Participants waiting for guest-limit room';
 
+-- Private events (Jamal, 2026-12-17): someone not on the guest list asks to join.
+-- Saved only; the organizer app will approve or decline later.
+CREATE TABLE IF NOT EXISTS `event_join_requests` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `event_id` int unsigned NOT NULL,
+  `website_client_id` int unsigned NOT NULL COMMENT 'The HOST (event owner)',
+  `requester_client_id` int unsigned NOT NULL COMMENT 'Who asked (website_clients.id)',
+  `status` enum('pending','approved','declined') NOT NULL DEFAULT 'pending',
+  `name` varchar(200) NOT NULL,
+  `email` varchar(255) NOT NULL,
+  `dial_code` varchar(8) NOT NULL DEFAULT '+91',
+  `mobile` varchar(20) NOT NULL,
+  `reason` varchar(500) NOT NULL COMMENT 'Why they want to attend',
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_join_request_event_person` (`event_id`,`requester_client_id`),
+  KEY `idx_join_request_host` (`website_client_id`,`status`,`created_at`),
+  CONSTRAINT `fk_join_request_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Requests to join a private event';
+
 -- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
 -- A fresh database has nothing to reset, so the marker is written here too.
 CREATE TABLE IF NOT EXISTS `data_migrations` (

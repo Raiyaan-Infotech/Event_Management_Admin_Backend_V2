@@ -11,6 +11,7 @@ const {
     WebsiteClient,
     EventCategory,
     Guest,
+    EventJoinRequest,
 } = require('../models');
 const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
@@ -221,6 +222,12 @@ const resolveInvite = async (token) => {
           joined must still be able to re-scan. requestOtp refuses a NEW person.
         */
         participants_full: capacity.full,
+        /*
+          Private event (2026-12-17): only the host's guest list may join. A flag
+          only — the scanner is anonymous here. After the mobile is verified the
+          app asks /events/join/access whether THIS person is on the list.
+        */
+        is_private: event.privacy === 'private',
     };
 };
 
@@ -456,6 +463,131 @@ const verifyOtp = async ({ mobile, otp } = {}) => {
     return WebsiteClient.findByPk(client.id);
 };
 
+// ── PRIVATE EVENTS (Jamal, 2026-12-17) ─────────────────────────────────────
+//
+// A private event is joined only by people the host put on its guest list.
+// Someone else who gets hold of the QR (forwarded, leaked) verifies their
+// mobile, is told "This is a private event", and may send a Request to join:
+// the portal's Add Guest fields plus why they want to attend. The request is
+// SAVED ONLY — the organizer app (not built yet) will approve it, which makes
+// them a guest, after which they join as a participant like any invited guest.
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * May this signed-in person join this event? Public events: always. Private:
+ * the host themself, someone already a participant (a re-scan, or a row the
+ * host added) or a guest on this event's list, matched by mobile.
+ */
+const privateAccess = async (event, client) => {
+    if (event.privacy !== 'private') return { allowed: true };
+    if (Number(client.id) === Number(event.website_client_id)) return { allowed: true };
+    const d = digitsOnly(client.mobile);
+    const candidates = [...new Set([d, d.slice(-10)])].filter(Boolean);
+    const [participant, guest] = await Promise.all([
+        EventParticipant.findOne({
+            where: {
+                event_id: event.id,
+                [Op.or]: [
+                    { participant_client_id: client.id },
+                    ...(candidates.length ? [{ mobile: { [Op.in]: candidates } }] : []),
+                ],
+            },
+            attributes: ['id'],
+        }),
+        d ? guestService.eventGuestFor(event.website_client_id, d, event.id) : null,
+    ]);
+    if (participant || guest) return { allowed: true };
+    const request = await EventJoinRequest.findOne({
+        where: { event_id: event.id, requester_client_id: client.id },
+        attributes: ['status', 'created_at'],
+    });
+    return { allowed: false, request_status: request?.status ?? null, requested_at: request?.created_at ?? null };
+};
+
+/** POST /client/events/join/access — the app asks this right after the mobile is verified. */
+const joinAccess = async (client, { token } = {}) => {
+    const event = await eventFromToken(token);
+    const access = await privateAccess(event, client);
+    return {
+        event: publicEvent(event),
+        is_private: event.privacy === 'private',
+        allowed: access.allowed,
+        request_status: access.request_status ?? null,
+        requested_at: access.requested_at ?? null,
+    };
+};
+
+/**
+ * POST /client/events/join/request — save a Request to join a private event.
+ * Same fields as the portal's Add Guest form (Full Name, Mobile, Email; the
+ * Group is the host's choice) plus why they want to attend. The mobile is the
+ * VERIFIED one on the session, never the form's. A second request while one is
+ * pending updates it rather than adding another row.
+ */
+const requestToJoin = async (client, payload = {}) => {
+    const event = await eventFromToken(payload.token);
+    if (event.privacy !== 'private') {
+        throw ApiError.badRequest('This event is open to everyone. You can join it directly.');
+    }
+    const access = await privateAccess(event, client);
+    if (access.allowed) {
+        throw ApiError.badRequest('You are already on the guest list. You can join this event directly.');
+    }
+    if (access.request_status === 'declined') {
+        throw ApiError.forbidden('The host has declined your request to join this event.');
+    }
+
+    const name = String(payload.name || '').trim().replace(/\s+/g, ' ');
+    const email = String(payload.email || '').trim().toLowerCase();
+    const reason = String(payload.reason || '').trim();
+    const errors = {};
+    if (!name) errors.name = 'Full name is required.';
+    else if (name.length > 200) errors.name = 'Full name is too long.';
+    if (!email) errors.email = 'Email is required.';
+    else if (!EMAIL_RE.test(email) || email.length > 255) errors.email = 'Enter a valid email address.';
+    if (!reason) errors.reason = 'Please tell the host why you would like to attend.';
+    else if (reason.length > 500) errors.reason = 'Please keep it under 500 characters.';
+    if (Object.keys(errors).length) {
+        throw ApiError.badRequest(Object.values(errors)[0], errors);
+    }
+
+    const d = digitsOnly(client.mobile);
+    const fields = {
+        name,
+        email,
+        reason,
+        dial_code: client.dial_code || '+91',
+        mobile: d.length > 10 ? d.slice(-10) : d,
+        status: 'pending',
+    };
+    const existing = await EventJoinRequest.findOne({
+        where: { event_id: event.id, requester_client_id: client.id },
+    });
+    const row = existing
+        ? await existing.update(fields)
+        : await EventJoinRequest.create({
+            ...fields,
+            event_id: event.id,
+            website_client_id: event.website_client_id,
+            requester_client_id: client.id,
+        });
+
+    // A placeholder account name (the number) becomes the real one.
+    const accountName = String(client.name || '').trim();
+    if (!accountName || accountName === d) {
+        await WebsiteClient.update({ name }, { where: { id: client.id }, hooks: false })
+            .catch((e) => logger.error?.('[guestRegistration.requestToJoin] name update failed:', e.message));
+    }
+
+    return {
+        event: publicEvent(event),
+        request_status: row.status,
+        requested_at: row.created_at,
+        updated: Boolean(existing),
+    };
+};
+
 /** What the guest said maps onto BOTH enums, which track different things. */
 const RESPONSE_TO_STATUS = {
     yes: 'accepted',
@@ -497,6 +629,12 @@ const join = async (client, payload = {}, opts = {}) => {
     // `givenEvent`: the waiting list replaying a join (its QR may have been
     // reissued since, so it is stored by id, not by token).
     const event = givenEvent ?? await eventFromToken(payload.token);
+
+    // Private event: only the host's guest list gets in (Jamal, 2026-12-17).
+    // Anyone else is sent to Request to join — see requestToJoin.
+    if (event.privacy === 'private' && !(await privateAccess(event, client)).allowed) {
+        throw ApiError.forbidden('This is a private event. Only guests invited by the host can join.');
+    }
 
     const clientDigits = digitsOnly(client.mobile);
     const candidates = [...new Set([clientDigits, clientDigits.slice(-10)])].filter(Boolean);
@@ -1197,6 +1335,8 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
 };
 
 module.exports = {
+    joinAccess,
+    requestToJoin,
     resolveInvite,
     requestOtp,
     verifyOtp,

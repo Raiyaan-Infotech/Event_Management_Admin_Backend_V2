@@ -82,6 +82,23 @@ const join = asyncHandler(async (req, res) => {
 });
 
 /** The app's My Events for somebody who is a guest rather than a host. */
+/** Private event (2026-12-17): may this verified person join? Body: { token }. */
+const access = asyncHandler(async (req, res) => {
+    const client = req.websiteClient;
+    if (!client) throw ApiError.unauthorized('Please verify your mobile number first.');
+    const result = await service.joinAccess(client, req.body);
+    return ApiResponse.success(res, result);
+});
+
+/** Private event (2026-12-17): save a Request to join. Approval comes later (organizer app). */
+const requestToJoin = asyncHandler(async (req, res) => {
+    const client = req.websiteClient;
+    if (!client) throw ApiError.unauthorized('Please verify your mobile number first.');
+    const result = await service.requestToJoin(client, req.body);
+    logger.logRequest(req, `Client ${client.id} requested to join private event ${result.event.id}`);
+    return ApiResponse.success(res, result, 'Request sent. The host will review it.', result.updated ? 200 : 201);
+});
+
 const myEvents = asyncHandler(async (req, res) => {
     const events = await service.myEvents(req.websiteClient.id, req.websiteClient);
     logger.logRequest(req, `Listed ${events.length} joined events`);
@@ -111,6 +128,8 @@ const participantsDirectory = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+    access,
+    requestToJoin,
     resolve, requestOtp, verifyOtp, join, myEvents, myRsvp, submitMyRsvp,
     participantsDirectory,
 };

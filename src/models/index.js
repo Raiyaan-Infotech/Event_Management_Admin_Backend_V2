@@ -203,6 +203,8 @@ db.GuestTag = require('./GuestTag')(sequelize, Sequelize);
 db.GuestReminder = require('./GuestReminder')(sequelize, Sequelize);
 db.EventParticipantResponseLog = require('./EventParticipantResponseLog')(sequelize, Sequelize);
 db.EventParticipantWaitlist = require('./EventParticipantWaitlist')(sequelize, Sequelize);
+// Requests to join a PRIVATE event from people not on its guest list (2026-12-17).
+db.EventJoinRequest = require('./EventJoinRequest')(sequelize, Sequelize);
 db.EventMessage = require('./EventMessage')(sequelize, Sequelize);
 db.EventMessageCampaign = require('./EventMessageCampaign')(sequelize, Sequelize);
 // The organizer's notifications from the mobile app — their own tables, not

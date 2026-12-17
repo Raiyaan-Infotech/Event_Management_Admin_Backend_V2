@@ -331,6 +331,9 @@ router.get('/events/notification-templates/summary', eventNotificationTemplateCo
  * which is a different question from `/events`, the events they own.
  */
 router.post('/events/join', guestRegistrationController.join);
+// Private events (2026-12-17): access check after OTP, and Request to join.
+router.post('/events/join/access', guestRegistrationController.access);
+router.post('/events/join/request', guestRegistrationController.requestToJoin);
 router.get('/events/joined', guestRegistrationController.myEvents);
 
 /**
