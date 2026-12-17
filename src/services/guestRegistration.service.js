@@ -515,16 +515,6 @@ const join = async (client, payload = {}, opts = {}) => {
     const alreadyJoined = Boolean(existing)
         && Number(existing.participant_client_id) === Number(client.id);
 
-    // Guest limit full and this person would need a NEW guest: they wait
-    // instead (Jamal, 2026-11-03) — see participantWaitlist.service. Someone
-    // already a guest of this event, or a re-scan, goes straight in.
-    if (!alreadyJoined && !existing?.guest_id) {
-        const isGuest = await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id);
-        if (!isGuest && await waitlist.guestsFull(event.website_client_id, event.id)) {
-            const position = await waitlist.enqueue(event, client, payload);
-            return { event: publicEvent(event), guest: null, created: false, waiting: true, position };
-        }
-    }
 
     // An event that is not collecting RSVPs stores NO answer, whatever the body
     // says — an older app build, or a hand-made request, must not write an RSVP
@@ -592,29 +582,22 @@ const join = async (client, payload = {}, opts = {}) => {
         });
     }
 
-    // Everyone who joins is also a guest of this event (Jamal, 2026-11-03):
-    // the guest with this mobile is linked, or one is made under the name they
-    // gave. Max Guests applies — when it is full the join is refused.
-    const fullMessage = 'Sorry, this event cannot take more guests. Please contact the host.';
-    const asGuest = {
-        ...fields,
-        name: fields.name || existing?.name || client.name,
-        mobile: clientDigits,
-        dial_code: client.dial_code || '+91',
-    };
+    // Two ways in (Jamal, 2026-12-17 — replaces the 2026-11-03 rule that made
+    // every joiner a guest too):
+    //  - INVITED: the host added them as a guest and sent the invitation; they
+    //    scan it and register. The guest with this mobile is LINKED, so that
+    //    guest's status turns Confirmed / Declined.
+    //  - DIRECT: anyone else who scans the event QR (on the day, a forwarded
+    //    card, a leak). They are a PARTICIPANT ONLY — no guest is created, they
+    //    never appear in the Guests list and Max Guests does not apply.
+    const invitedGuest = (existing?.guest_id || alreadyJoined)
+        ? null
+        : await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id);
 
     let guest;
     if (existing) {
-        // A row the host added before guests were made automatically has no
-        // guest: give it one on its first join (a re-scan never blocks).
         guest = await sequelize.transaction(async (transaction) => {
-            if (!existing.guest_id && !alreadyJoined) {
-                const g = await guestService.ensureEventGuest(event.website_client_id, event.id, asGuest, {
-                    transaction, companyId: event.company_id ?? null, message: fullMessage,
-                    source: (opts.source || 'qr') === 'qr' ? 'qr' : 'manual',
-                });
-                fields.guest_id = g.id;
-            }
+            if (invitedGuest) fields.guest_id = invitedGuest.id;
             await existing.update(fields, { transaction }); // invite_source untouched — see the header
             return existing;
         });
@@ -628,19 +611,13 @@ const join = async (client, payload = {}, opts = {}) => {
                 transaction,
                 message: 'Sorry, this event is full and cannot take more participants. Please contact the host.',
             });
-            const eventGuest = await guestService.ensureEventGuest(event.website_client_id, event.id, asGuest, {
-                transaction, companyId: event.company_id ?? null, message: fullMessage,
-                // A QR scan made this guest; an invitation link keeps 'manual'.
-                source: (opts.source || 'qr') === 'qr' ? 'qr' : 'manual',
-            });
             return EventParticipant.create({
                 ...fields,
                 event_id: event.id,
                 // The HOST, denormalised from the event — not the participant.
                 website_client_id: event.website_client_id,
-                // This event's guest with this mobile (made above when there
-                // was none) — turns that guest's status to Confirmed / Declined.
-                guest_id: eventGuest.id,
+                // The invited guest with this mobile; null for a direct joiner.
+                guest_id: invitedGuest?.id ?? null,
                 company_id: event.company_id ?? DEFAULT_COMPANY_ID,
                 dial_code: client.dial_code || '+91',
                 mobile: clientDigits.length > 10 ? clientDigits.slice(-10) : clientDigits,
