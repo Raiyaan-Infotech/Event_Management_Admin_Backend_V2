@@ -66,7 +66,7 @@ const MAX_UPLOAD_BYTES = Math.max(gallery.MAX_IMAGE_BYTES, gallery.MAX_VIDEO_BYT
 
 const EVENT_ATTRS = [
     'id', 'name', 'website_client_id', 'organizer_client_id', 'company_id', 'wish_settings',
-    'subscription_plan_id', 'organizer',
+    'subscription_plan_id', 'organizer', 'host_one', 'host_two',
 ];
 
 const SETTINGS_DEFAULTS = Object.freeze({
@@ -291,10 +291,15 @@ const commentPhotosOf = async (where) => (await EventWishComment.findAll({
 
 const NO_MEDIA = Object.freeze({ photo: null, video_url: null, thumbnail_url: null, duration_seconds: null, size_bytes: 0 });
 
-/** Who is posting as the organizer: the event's organizer name, else the client's. */
+/**
+ * Who is posting as the organizer: the hosts ("Arjun & Meera"), else the
+ * client's own name. NOT `events.organizer` — that is the Contact Person
+ * (planner / relative who answers guests), so wishes and comments from the
+ * portal were signed with the contact person's name (live run 2026-12-16, #10).
+ */
 const organizerName = async (event, clientId) => {
-    const named = str(event.organizer, MAX_NAME);
-    if (named) return named;
+    const hosts = str([event.host_one, event.host_two].map((h) => String(h || '').trim()).filter(Boolean).join(' & '), MAX_NAME);
+    if (hosts) return hosts;
     const me = await WebsiteClient.findByPk(clientId, { attributes: ['name'] });
     return str(me?.name, MAX_NAME) || 'Organizer';
 };
