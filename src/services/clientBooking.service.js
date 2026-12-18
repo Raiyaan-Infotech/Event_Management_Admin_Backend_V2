@@ -71,9 +71,10 @@ const getBooking = async (clientId, bookingId) => {
  * Has this client already booked a date with a Free plan? Counted on every booking that is
  * not cancelled (reserved or used), so the Free plan is one event per client (Jamal, 2026-12-16).
  */
-const freePlanUsed = async (clientId) => !!(await EventBooking.findOne({
+const freePlanUsed = async (clientId, { transaction } = {}) => !!(await EventBooking.findOne({
     where: { website_client_id: clientId, payment_status: 'free', status: { [Op.ne]: 'cancelled' } },
     attributes: ['id'],
+    transaction,
 }));
 
 const createBooking = async (clientId, body = {}) => {
@@ -102,6 +103,18 @@ const createBooking = async (clientId, body = {}) => {
 
     const booking = await sequelize.transaction(async (transaction) => {
         let payment = null;
+        if (!paid) {
+            // Checked again INSIDE the transaction, with this client's row locked: two taps on
+            // "Book" at the same moment both passed the check above, and both would have saved a
+            // Free booking. The lock makes the second wait until the first has committed, and then
+            // it sees that booking and is refused.
+            await sequelize.query('SELECT id FROM website_clients WHERE id = ? FOR UPDATE', {
+                replacements: [clientId], transaction,
+            });
+            if (await freePlanUsed(clientId, { transaction })) {
+                throw ApiError.badRequest('You have already used the Free plan. Please choose another plan for this event.');
+            }
+        }
         if (paid) {
             payment = await billing.savePayment({ clientId, client, subscription, plan, body, date: start, transaction });
         }

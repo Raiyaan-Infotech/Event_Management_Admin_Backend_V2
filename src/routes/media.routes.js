@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
+// multer + a check that each file's content matches its type (utils/safeMulter.js, 2026-12-18).
+const multer = require('../utils/safeMulter');
 const mediaController = require('../controllers/media.controller');
 const { isAuthenticated, hasPermission } = require('../middleware/auth');
 const { extractCompanyContext } = require('../middleware/company');

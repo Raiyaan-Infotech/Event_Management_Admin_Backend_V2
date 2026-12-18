@@ -380,9 +380,28 @@ const deletePricingMatrixFeature = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, null, 'Pricing matrix feature deleted');
 });
 
+/**
+ * Run a table check once per server start, not on every request (2026-12-18, db-review).
+ * ensureFeaturesTable / ensureTemplatesTable ran CREATE TABLE + up to 6 ALTER TABLE before
+ * EVERY features / templates request — no-ops on an existing table, but each ALTER briefly
+ * locks it, so admins queued behind each other. Now the first request does it and the rest
+ * reuse the result. A failed check is tried again on the next request.
+ */
+const oncePerStart = (check) => {
+    let done = null;
+    return () => {
+        if (!done) {
+            done = check().then((ok) => {
+                if (ok === false) done = null;
+            });
+        }
+        return done;
+    };
+};
+
 // ─── FEATURES ─────────────────────────────────────────────────────────────────
 
-const ensureFeaturesTable = async () => {
+const ensureFeaturesTable = oncePerStart(async () => {
     try {
         await sequelize.query(`
             CREATE TABLE IF NOT EXISTS company_website_features (
@@ -412,10 +431,12 @@ const ensureFeaturesTable = async () => {
                 await sequelize.query(`ALTER TABLE company_website_features MODIFY COLUMN ${col} LONGTEXT NULL;`);
             } catch (_) {}
         }
+        return true;
     } catch (err) {
         console.error('Error ensuring company_website_features table:', err);
+        return false;
     }
-};
+});
 
 const getFeatures = asyncHandler(async (req, res) => {
     await ensureFeaturesTable();
@@ -673,7 +694,7 @@ const deleteTemplateCategory = asyncHandler(async (req, res) => {
 
 // ─── TEMPLATES ────────────────────────────────────────────────────────────────
 
-const ensureTemplatesTable = async () => {
+const ensureTemplatesTable = oncePerStart(async () => {
     try {
         await sequelize.query(`
             CREATE TABLE IF NOT EXISTS company_templates (
@@ -705,10 +726,12 @@ const ensureTemplatesTable = async () => {
                 await sequelize.query(`ALTER TABLE company_templates MODIFY COLUMN ${col} LONGTEXT NULL;`);
             } catch (_) {}
         }
+        return true;
     } catch (err) {
         console.error('Error ensuring company_templates table:', err);
+        return false;
     }
-};
+});
 
 const getTemplates = asyncHandler(async (req, res) => {
     await ensureTemplatesTable();

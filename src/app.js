@@ -78,7 +78,9 @@ app.use(cors((req, cb) => {
   if (!origin || ALLOWED_ORIGINS.includes(origin)) {
     return cb(null, { origin: true, credentials: true });
   }
-  cb(new Error(`CORS blocked: ${origin}`));
+  // 403, not 500: the request is refused on purpose, before any route runs (this
+  // refusal is also what stops a cross-site form post from using the cookies).
+  cb(require('./utils/apiError').forbidden('This website is not allowed to call the API.'));
 }));
 app.use(morgan('dev'));
 app.use(express.json({ limit: '50mb' }));

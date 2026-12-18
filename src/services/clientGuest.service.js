@@ -203,10 +203,9 @@ const findByMobile = (clientId, mobile, { excludeId = null, transaction, eventId
             website_client_id: clientId,
             ...(eventId !== undefined ? { event_id: eventId ?? null } : {}),
             ...(excludeId ? { id: { [Op.ne]: excludeId } } : {}),
-            [Op.and]: Sequelize.where(
-                Sequelize.fn('RIGHT', Sequelize.fn('REGEXP_REPLACE', Sequelize.col('mobile'), '[^0-9]', ''), 10),
-                key,
-            ),
+            // guests.mobile_key = these same last 10 digits, kept by MySQL and indexed
+            // (ensureGuestMobileKey.js) — the old RIGHT(REGEXP_REPLACE(mobile)) read every row.
+            mobile_key: key,
         },
         attributes: ['id', 'name'],
         transaction,

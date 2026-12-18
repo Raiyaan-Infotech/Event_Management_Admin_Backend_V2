@@ -64,6 +64,9 @@ async function startServer() {
       // event_join_requests (2026-12-17) — private-event join requests.
       require('./database/ensureEventJoinRequests').ensureEventJoinRequests().catch((e) =>
         console.error('Join requests table check failed:', e.message));
+      // guests.mobile_key (2026-12-18) — indexed last-10-digits for mobile look-ups.
+      require('./database/ensureGuestMobileKey').ensureGuestMobileKey().catch((e) =>
+        console.error('Guest mobile key check failed:', e.message));
     } else {
       console.log(`Instance ${instance}: schedulers run on instance 0 only`);
     }

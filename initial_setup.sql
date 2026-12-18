@@ -1449,6 +1449,7 @@ CREATE TABLE IF NOT EXISTS `guests` (
   `email` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `dial_code` varchar(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '+91',
   `mobile` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `mobile_key` varchar(10) GENERATED ALWAYS AS (right(regexp_replace(`mobile`,_utf8mb4'[^0-9]' COLLATE utf8mb4_unicode_ci,_utf8mb4'' COLLATE utf8mb4_unicode_ci),10)) STORED COMMENT 'Last 10 digits of mobile (kept by MySQL)',
   `whatsapp` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `company` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `relationship` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -1494,6 +1495,7 @@ CREATE TABLE IF NOT EXISTS `guests` (
   PRIMARY KEY (`id`),
   KEY `idx_guests_client` (`website_client_id`,`deleted_at`),
   KEY `idx_guests_mobile` (`website_client_id`,`mobile`),
+  KEY `idx_guests_mobile_key` (`mobile_key`,`website_client_id`),
   KEY `idx_guests_group` (`group_id`,`deleted_at`),
   KEY `idx_guests_event` (`event_id`,`deleted_at`),
   KEY `idx_guests_migrated` (`migrated_from_guest_id`),
@@ -10373,8 +10375,20 @@ CREATE TABLE IF NOT EXISTS `event_join_requests` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_join_request_event_person` (`event_id`,`requester_client_id`),
   KEY `idx_join_request_host` (`website_client_id`,`status`,`created_at`),
-  CONSTRAINT `fk_join_request_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `fk_join_request_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_join_request_host` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_join_request_requester` FOREIGN KEY (`requester_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Requests to join a private event';
+
+-- Shared rate-limit counters (2026-12-18): express-rate-limit keeps its counts here so both
+-- PM2 processes share them (src/middleware/rateLimitStore.js, which also creates it).
+CREATE TABLE IF NOT EXISTS `rate_limit_hits` (
+  `rl_key` varchar(191) NOT NULL COMMENT 'limiter prefix + client IP',
+  `hits` int unsigned NOT NULL DEFAULT 0,
+  `reset_at_ms` bigint unsigned NOT NULL COMMENT 'Window end, epoch milliseconds',
+  PRIMARY KEY (`rl_key`),
+  KEY `idx_rate_limit_reset` (`reset_at_ms`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Shared rate-limit counters (express-rate-limit)';
 
 -- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
 -- A fresh database has nothing to reset, so the marker is written here too.

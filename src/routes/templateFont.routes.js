@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
-const multer = require('multer');
+// multer + a check that each file's content matches its type (utils/safeMulter.js, 2026-12-18).
+const multer = require('../utils/safeMulter');
 const router = express.Router();
 const controller = require('../controllers/templateFont.controller');
 const { FORMATS } = require('../services/templateFont.service');

@@ -484,7 +484,10 @@ const privateAccess = async (event, client) => {
     if (Number(client.id) === Number(event.website_client_id)) return { allowed: true };
     const d = digitsOnly(client.mobile);
     const candidates = [...new Set([d, d.slice(-10)])].filter(Boolean);
-    const [participant, guest] = await Promise.all([
+    // All three at once (one round trip of waiting, not two). The request row is
+    // only needed when the person is not let in, but asking for it alongside
+    // costs nothing extra and saves a whole round trip when they are not.
+    const [participant, guest, request] = await Promise.all([
         EventParticipant.findOne({
             where: {
                 event_id: event.id,
@@ -496,12 +499,12 @@ const privateAccess = async (event, client) => {
             attributes: ['id'],
         }),
         d ? guestService.eventGuestFor(event.website_client_id, d, event.id) : null,
+        EventJoinRequest.findOne({
+            where: { event_id: event.id, requester_client_id: client.id },
+            attributes: ['status', 'created_at'],
+        }),
     ]);
     if (participant || guest) return { allowed: true };
-    const request = await EventJoinRequest.findOne({
-        where: { event_id: event.id, requester_client_id: client.id },
-        attributes: ['status', 'created_at'],
-    });
     return { allowed: false, request_status: request?.status ?? null, requested_at: request?.created_at ?? null };
 };
 
@@ -561,17 +564,23 @@ const requestToJoin = async (client, payload = {}) => {
         mobile: d.length > 10 ? d.slice(-10) : d,
         status: 'pending',
     };
-    const existing = await EventJoinRequest.findOne({
-        where: { event_id: event.id, requester_client_id: client.id },
-    });
-    const row = existing
-        ? await existing.update(fields)
-        : await EventJoinRequest.create({
-            ...fields,
-            event_id: event.id,
-            website_client_id: event.website_client_id,
-            requester_client_id: client.id,
-        });
+    const key = { event_id: event.id, requester_client_id: client.id };
+    let existing = await EventJoinRequest.findOne({ where: key });
+    let row;
+    if (existing) {
+        row = await existing.update(fields);
+    } else {
+        try {
+            row = await EventJoinRequest.create({ ...fields, ...key, website_client_id: event.website_client_id });
+        } catch (e) {
+            // A double tap: the other request created the row between our look-up
+            // and this insert (uq_join_request_event_person). Update that row instead
+            // of answering "already exists" to someone who did nothing wrong.
+            if (e.name !== 'SequelizeUniqueConstraintError') throw e;
+            existing = await EventJoinRequest.findOne({ where: key });
+            row = await existing.update(fields);
+        }
+    }
 
     // A placeholder account name (the number) becomes the real one.
     const accountName = String(client.name || '').trim();
@@ -863,9 +872,9 @@ const joinInvitedEvents = async (clientId, viewer) => {
             : await WebsiteClient.findByPk(clientId);
         const digits = digitsOnly(client?.mobile).slice(-10);
         if (!client || digits.length < 7) return 0;
-        const last10 = sequelize.literal(`RIGHT(REGEXP_REPLACE(IFNULL(\`Guest\`.\`mobile\`, ''), '[^0-9]', ''), 10) = ${sequelize.escape(digits)}`);
+        // guests.mobile_key (indexed, ensureGuestMobileKey.js): this used to read the whole guests table.
         const invited = await Guest.findAll({
-            where: { event_id: { [Op.ne]: null }, invited_at: { [Op.ne]: null }, [Op.and]: [last10] },
+            where: { event_id: { [Op.ne]: null }, invited_at: { [Op.ne]: null }, mobile_key: digits },
             attributes: ['id', 'event_id', 'invite_channels'],
         });
         if (!invited.length) return 0;

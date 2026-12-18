@@ -575,7 +575,8 @@ const invitedGuestFor = async (digits) => {
         where: {
             event_id: { [Op.ne]: null },
             invited_at: { [Op.ne]: null },
-            [Op.and]: [Sequelize.literal(`RIGHT(REGEXP_REPLACE(IFNULL(\`Guest\`.\`mobile\`, ''), '[^0-9]', ''), 10) = ${WebsiteClient.sequelize.escape(last10)}`)],
+            // guests.mobile_key (indexed, ensureGuestMobileKey.js): this used to read the whole guests table.
+            mobile_key: last10,
         },
         attributes: ['id', 'name', 'dial_code', 'event_id'],
         order: [['id', 'DESC']],

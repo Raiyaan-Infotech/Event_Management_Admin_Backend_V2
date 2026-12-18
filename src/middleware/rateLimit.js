@@ -1,4 +1,5 @@
 const rateLimit = require('express-rate-limit');
+const { MySqlRateLimitStore } = require('./rateLimitStore');
 
 /**
  * Rate limits for the endpoints where guessing is the attack.
@@ -32,6 +33,9 @@ const handler = (message) => (req, res) => res.status(429).json({
  * behind one NAT address who are all signing in at once.
  */
 const authLimiter = rateLimit({
+    // Shared by both PM2 processes and kept across restarts (rateLimitStore.js).
+    store: new MySqlRateLimitStore('auth'),
+    passOnStoreError: true,
     windowMs: 15 * 60 * 1000,
     max: 30,
     standardHeaders: true,
@@ -47,6 +51,9 @@ const authLimiter = rateLimit({
  * window; a full sweep would take over two years.
  */
 const codeLimiter = rateLimit({
+    // Shared by both PM2 processes and kept across restarts (rateLimitStore.js).
+    store: new MySqlRateLimitStore('code'),
+    passOnStoreError: true,
     windowMs: 15 * 60 * 1000,
     max: 10,
     standardHeaders: true,
@@ -62,6 +69,9 @@ const codeLimiter = rateLimit({
  * several tabs can refresh at once — but still bounded.
  */
 const refreshLimiter = rateLimit({
+    // Shared by both PM2 processes and kept across restarts (rateLimitStore.js).
+    store: new MySqlRateLimitStore('refresh'),
+    passOnStoreError: true,
     windowMs: 15 * 60 * 1000,
     max: 60,
     standardHeaders: true,
