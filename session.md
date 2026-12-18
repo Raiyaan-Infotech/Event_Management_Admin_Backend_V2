@@ -2489,3 +2489,9 @@ the timeline frame strip needs CORS on the media bucket.
 - Checks: backend crud-contract same, routes load; public build + live HTML headers OK; admin + client builds OK. NOT tested end to end: #8 (would send booking emails), #9.
 - Deploy note: guests.mobile_key is added by instance 0 at start; for ~1 s after a deploy instance 1 could query it before it exists.
 - #4 website builder: ensureFeaturesTable / ensureTemplatesTable (CREATE + 6 / 4 ALTER TABLE before EVERY features/templates request) now run once per server start (oncePerStart; a failed check retries). Local: 3 features + 2 templates requests -> ALTERs only on the first of each, same rows.
+
+## 2026-12-18 — App Studio (admin portal) — saved in DB, app mapping later
+Jamal: new admin sidebar option "App Studio" using his App Studio source (Downloads\EventInvit_AppStudio_Full_Source); save in DB only, mobile app maps it later.
+- Backend: table `app_studio_themes` (ensureAppStudio.js on start + migrations/sql/20261218-app-studio-themes.sql), model AppStudioTheme (schema JSON columns out of default scope), crud kit service/controller/routes `/api/v1/app-studio-themes` + `GET/PUT /:id/design` (draft, revision check → 409) + `POST /:id/publish` (version +1). Design checked by services/appStudioSchema.js (allow-listed types/data sources/actions/stages, hex colours, https pictures only, parent loops). Permissions = home_screen_templates.* (no new permission rows, no approval).
+- Admin: sidebar "App Studio" (/admin/app-studio) list + create dialog (name + event category) + delete popup; builder /admin/app-studio/[id] = his AppStudio.jsx changed to load/save via API, uploads via /media/upload (folder app-studio), admin menu folds while building.
+- Local test (browser): create, add component, save, upload picture, publish, reload keeps it, stale save 409, bad designs refused. next build OK. NOT committed/pushed yet.

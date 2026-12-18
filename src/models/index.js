@@ -110,6 +110,8 @@ db.FrameStyle = require('./FrameStyle')(sequelize, Sequelize);
 
 // Mobile app home screen designs per event category (Template → Home Screen Templates).
 db.HomeScreenTemplate = require('./HomeScreenTemplate')(sequelize, Sequelize);
+// App Studio (2026-12-18): mobile app screens built in the admin portal.
+db.AppStudioTheme = require('./AppStudioTheme')(sequelize, Sequelize);
 // Style master for home screen templates (Template → Home Screen Categories).
 db.HomeScreenCategory = require('./HomeScreenCategory')(sequelize, Sequelize);
 
@@ -390,6 +392,7 @@ db.FrameStyle.belongsTo(db.User, { foreignKey: 'created_by', as: 'creator' });
 db.FrameStyle.belongsTo(db.User, { foreignKey: 'updated_by', as: 'updater' });
 
 db.HomeScreenTemplate.belongsTo(db.EventCategory, { foreignKey: 'event_category_id', as: 'eventCategory' });
+db.AppStudioTheme.belongsTo(db.EventCategory, { foreignKey: 'event_category_id', as: 'eventCategory' });
 db.HomeScreenTemplate.belongsTo(db.HomeScreenCategory, { foreignKey: 'home_screen_category_id', as: 'style' });
 db.HomeScreenCategory.hasMany(db.HomeScreenTemplate, { foreignKey: 'home_screen_category_id', as: 'templates' });
 db.HomeScreenTemplate.belongsTo(db.User, { foreignKey: 'created_by', as: 'creator' });

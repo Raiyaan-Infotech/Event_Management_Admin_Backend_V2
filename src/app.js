@@ -161,6 +161,8 @@ app.use('/api/v1/template-categories', require('./routes/templateCategory.routes
 // Uploaded border / frame artwork, classified by a template category.
 app.use('/api/v1/frame-styles', require('./routes/frameStyle.routes'));
 app.use('/api/v1/home-screen-templates', require('./routes/homeScreenTemplate.routes'));
+// Admin → App Studio (2026-12-18): mobile app screens built in the admin portal.
+app.use('/api/v1/app-studio-themes', require('./routes/appStudioTheme.routes'));
 app.use('/api/v1/home-screen-categories', require('./routes/homeScreenCategory.routes'));
 // Ornament images placed inside a template — corners, dividers, tops.
 app.use('/api/v1/decorations', require('./routes/decoration.routes'));
