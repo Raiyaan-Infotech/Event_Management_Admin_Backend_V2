@@ -9,6 +9,13 @@ const notifications = require('./clientNotification.service');
 const pushSender = require('./pushSender.service');
 
 /**
+ * "Delivered" = the delivered receipt came, OR the guest opened it. WhatsApp can
+ * send "read" without ever sending "delivered", which left those rows at status
+ * 'sent' with an opened_at, so opened came out higher than delivered (2026-12-19).
+ */
+const DELIVERED_SQL = "CASE WHEN status = 'delivered' OR opened_at IS NOT NULL THEN 1 ELSE 0 END";
+
+/**
  * Guest messaging — compose a message, send it to an audience, keep the record.
  *
  * ── CHANNELS: WHATSAPP AND EMAIL ────────────────────────────────────────────
@@ -1124,7 +1131,7 @@ const listCampaigns = async (client, {
             attributes: [
                 'campaign_id',
                 [fn('COUNT', col('id')), 'total'],
-                [fn('SUM', literal("CASE WHEN status = 'delivered' THEN 1 ELSE 0 END")), 'delivered'],
+                [fn('SUM', literal(DELIVERED_SQL)), 'delivered'],
                 [fn('SUM', literal("CASE WHEN status = 'failed' THEN 1 ELSE 0 END")), 'failed'],
                 [fn('SUM', literal('CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END')), 'opened'],
             ],
@@ -1170,7 +1177,7 @@ const getStats = async (clientId) => {
             'channel',
             [fn('COUNT', col('id')), 'total'],
             [fn('SUM', literal("CASE WHEN status IN ('sent','delivered') THEN 1 ELSE 0 END")), 'sent'],
-            [fn('SUM', literal("CASE WHEN status = 'delivered' THEN 1 ELSE 0 END")), 'delivered'],
+            [fn('SUM', literal(DELIVERED_SQL)), 'delivered'],
             [fn('SUM', literal("CASE WHEN status = 'failed' THEN 1 ELSE 0 END")), 'failed'],
             [fn('SUM', literal("CASE WHEN status = 'queued' THEN 1 ELSE 0 END")), 'queued'],
             /*
@@ -1242,7 +1249,7 @@ const getCampaign = async (client, id) => {
     const shaped = shapeCampaign(campaign);
     shaped.delivery = {
         total: deliveries.length,
-        delivered: deliveries.filter((d) => d.status === 'delivered').length,
+        delivered: deliveries.filter((d) => d.status === 'delivered' || d.opened_at).length,
         failed: deliveries.filter((d) => d.status === 'failed').length,
         opened: deliveries.filter((d) => d.opened_at).length,
         queued: deliveries.filter((d) => d.status === 'queued').length,

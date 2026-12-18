@@ -44,6 +44,14 @@ const rate = (numerator, denominator) =>
 const delta = (current, previous) =>
     previous > 0 ? Math.round(((current - previous) / previous) * 1000) / 10 : null;
 
+/**
+ * Change between two RATES, in percentage points (20% → 25% = +5, not +25).
+ * A relative change of a rate reads as nonsense on a tile. Null when either
+ * period has no denominator, since there is then no rate to compare.
+ */
+const pointDelta = (current, previous) =>
+    current === null || previous === null ? null : Math.round((current - previous) * 10) / 10;
+
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const dayKey = (d) =>
     [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
@@ -182,14 +190,19 @@ const getAnalytics = async (clientId, query = {}) => {
         sent += 1;
         channel.sent += 1;
         if (message.status === 'failed') channel.failed += 1;
-        if (message.delivered_at) { delivered += 1; channel.delivered += 1; }
+        // A message that was opened or clicked was delivered, even when the
+        // provider's "delivered" receipt never came (WhatsApp can send "read"
+        // without it). Without this, opened > delivered and the open rate
+        // read 108% on the Reports page (2026-12-19).
+        const deliveredAt = message.delivered_at || message.opened_at || message.clicked_at;
+        if (deliveredAt) { delivered += 1; channel.delivered += 1; }
         if (message.opened_at) { opened += 1; channel.opened += 1; }
         if (message.clicked_at) { clicked += 1; channel.clicked += 1; }
 
         if (inPeriod(message.sent_at, periodStart)) sentThis += 1;
         else if (inPeriod(message.sent_at, previousStart)) sentPrev += 1;
-        if (inPeriod(message.delivered_at, periodStart)) deliveredThis += 1;
-        else if (inPeriod(message.delivered_at, previousStart)) deliveredPrev += 1;
+        if (inPeriod(deliveredAt, periodStart)) deliveredThis += 1;
+        else if (inPeriod(deliveredAt, previousStart)) deliveredPrev += 1;
         if (inPeriod(message.opened_at, periodStart)) openedThis += 1;
         else if (inPeriod(message.opened_at, previousStart)) openedPrev += 1;
         if (inPeriod(message.clicked_at, periodStart)) clickedThis += 1;
@@ -262,9 +275,9 @@ const getAnalytics = async (clientId, query = {}) => {
             total_guests: delta(guestsThis, guestsPrev),
             total_rsvps: delta(respondedThis, respondedPrev),
             messages_sent: delta(sentThis, sentPrev),
-            open_rate: delta(rate(openedThis, deliveredThis) ?? 0, rate(openedPrev, deliveredPrev) ?? 0),
-            response_rate: delta(rate(respondedThis, invitedThis) ?? 0, rate(respondedPrev, invitedPrev) ?? 0),
-            click_rate: delta(rate(clickedThis, deliveredThis) ?? 0, rate(clickedPrev, deliveredPrev) ?? 0),
+            open_rate: pointDelta(rate(openedThis, deliveredThis), rate(openedPrev, deliveredPrev)),
+            response_rate: pointDelta(rate(respondedThis, invitedThis), rate(respondedPrev, invitedPrev)),
+            click_rate: pointDelta(rate(clickedThis, deliveredThis), rate(clickedPrev, deliveredPrev)),
         },
 
         rsvp_breakdown: RSVP_SLICES.map((key) => ({
