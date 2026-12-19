@@ -13,6 +13,19 @@ const multer = require('multer');
 const ApiError = require('./apiError');
 const { contentMatches } = require('./fileSignature');
 
+/**
+ * Limits every upload gets unless its route sets its own (2026-12-20). multer
+ * leaves these open: one crafted field name could build a 4-billion-long array
+ * or thousands of nested objects in req.body. Our largest form sends about 12
+ * plain fields and no bracketed names, so these are far above real use.
+ */
+const DEFAULT_LIMITS = {
+    fields: 100,
+    parts: 110, // fields + files
+    fieldNestingDepth: 5,
+    fieldArrayIndexLimit: 1000,
+};
+
 const uploadedFiles = (req) => {
     const out = [];
     if (req.file) out.push(req.file);
@@ -24,7 +37,12 @@ const uploadedFiles = (req) => {
 };
 
 const withContentCheck = (middleware) => (req, res, next) => middleware(req, res, (err) => {
-    if (err) return next(err);
+    if (err) {
+        // Too large, wrong type, broken form: the sender's mistake, so a route without its own
+        // handler answers 400 with the reason, not 500 (middleware/errorHandler.js).
+        if (!err.statusCode) err.statusCode = 400;
+        return next(err);
+    }
     const bad = uploadedFiles(req).find((f) => f.buffer && !contentMatches(f));
     if (bad) {
         return next(ApiError.badRequest(
@@ -34,8 +52,8 @@ const withContentCheck = (middleware) => (req, res, next) => middleware(req, res
     return next();
 });
 
-function safeMulter(options) {
-    const instance = multer(options);
+function safeMulter(options = {}) {
+    const instance = multer({ ...options, limits: { ...DEFAULT_LIMITS, ...options.limits } });
     return {
         single: (...a) => withContentCheck(instance.single(...a)),
         array: (...a) => withContentCheck(instance.array(...a)),

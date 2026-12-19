@@ -2535,3 +2535,10 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Website builder security update pushed (dcc88c0): Next 15.5.31, sharp, postcss, nanoid, source-map-js, semver; npm audit 7 -> 1 (low, quill). Live. NOT tested: sign-in, editor save, image upload.
 - March axios malware check on the five Node repos: clean.
 - Backend multer 1.4.5-lts.2 has 11 advisories; upgrade in progress.
+
+## 2026-12-20 (later) — Backend: multer 1.4.5-lts.2 -> 2.5.0 (pushed 2026-12-20)
+- 11 advisories -> 0 (OSV). package-lock: only multer changed + 9 packages only the old multer used removed (concat-stream 1, mkdirp, xtend, minimist, readable-stream 2 ...). Installed with --ignore-scripts.
+- utils/safeMulter.js: default limits for every upload (100 fields, 110 parts, name nesting 5, array index 1000; multer 2.5 leaves these open), and upload errors carry status 400, so the push notification config upload answers 400 with the reason (was 500).
+- Tests: same script on old and new, 28 upload routes, real app + real multer, controllers / sign-in / storage stubbed: valid files, size, wrong / fake type, SVG script, wrong field, two files, Tamil / Arabic names, aborts, broken multipart, crafted names. All 28 routes answer 401 without sign-in before multer runs. Whole app loads; 4 DB-free tests pass; msg91-whatsapp-otp.test.js needs the DB (not multer), not run properly.
+- Differences: a file of exactly the limit is accepted (was refused); "Unexpected field" now reads "Unexpected file field"; %22 in a file name becomes a quote; an aborted upload now ends the request (before it never finished).
+- NOT tested: real S3 / DB save after upload, live, Node version on EC2 (multer needs >= 10.16; our AWS packages already need >= 20).
