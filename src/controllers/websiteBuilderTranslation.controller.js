@@ -2,8 +2,22 @@ const service = require('../services/websiteBuilderTranslation.service');
 const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 const { asyncHandler } = require('../utils/helpers');
+const { schedulePublicSiteRevalidate } = require('../utils/publicSiteRevalidate');
 
 const getCompanyId = (req) => req.companyId || req.user?.company_id || 1;
+
+// Translate runs can outlive the request (admin closes the tab, the admin proxy
+// gives up on writes at 55 s), and then the response never finishes, so the
+// router's revalidatePublicSiteAfterWrite misses them. This refreshes the public
+// site when the run itself ends, also when it fails after saving a part.
+const refreshSiteAfterRun = async (run) => {
+  let saved = false;
+  try {
+    return await run(() => { saved = true; });
+  } finally {
+    if (saved) schedulePublicSiteRevalidate();
+  }
+};
 
 const getBuilderLanguages = asyncHandler(async (req, res) => {
   const data = await service.getLanguages(getCompanyId(req));
@@ -135,7 +149,7 @@ const autoTranslateContentStream = async (req, res) => {
   });
 
   try {
-    const result = await service.autoTranslateContent(
+    const result = await refreshSiteAfterRun((onSaved) => service.autoTranslateContent(
       getCompanyId(req),
       {
         section,
@@ -143,11 +157,12 @@ const autoTranslateContentStream = async (req, res) => {
         record_id: Number(record_id) || 0,
         language_id,
         all_languages: allLanguages,
+        onSaved,
       },
       (progress) => {
         if (!aborted) send('progress', progress);
       }
-    );
+    ));
 
     if (!result) send('error', { message: 'No active language to translate into' });
     else send('complete', { translations: result });
@@ -217,9 +232,10 @@ const translateAllToLanguage = asyncHandler(async (req, res) => {
   // `overwrite: true` re-translates fields that already have a value.
   // Human-reviewed translations are always preserved.
   const overwrite = req.body?.overwrite === true;
-  const data = await service.translateAllToLanguage(getCompanyId(req), req.params.id, {
+  const data = await refreshSiteAfterRun((onSaved) => service.translateAllToLanguage(getCompanyId(req), req.params.id, {
     skipExisting: !overwrite,
-  });
+    onSaved,
+  }));
   if (!data) throw ApiError.notFound('Language not found');
   if (data.isDefault) throw ApiError.badRequest('The default language is the translation source');
   return ApiResponse.success(res, data, 'Translation completed');
@@ -230,13 +246,14 @@ const autoTranslateContent = asyncHandler(async (req, res) => {
   // language_id is no longer required: with no id this fills every active
   // language, which is the default behaviour of the section translate button.
   if (!section) throw ApiError.badRequest('section is required');
-  const data = await service.autoTranslateContent(getCompanyId(req), {
+  const data = await refreshSiteAfterRun((onSaved) => service.autoTranslateContent(getCompanyId(req), {
     section,
     page_slug,
     record_id,
     language_id,
     all_languages: all_languages !== false && all_languages !== 'false',
-  });
+    onSaved,
+  }));
   if (!data) throw ApiError.notFound('No active language to translate into');
   return ApiResponse.success(res, data, 'Content auto-translated');
 });

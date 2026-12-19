@@ -2,8 +2,11 @@
 
 ## Stack
 - Node.js + Express + Sequelize ORM (MySQL)
-- Deployed on **Render** — auto-deploys on push to `main`
-- Live URL: https://event-management-admin-backend.onrender.com
+- Runs on **AWS EC2** (ap-south-1, Mumbai): Nginx → PM2 `eventinvit-backend` (cluster, 2 processes).
+  Every push to `main` deploys (GitHub Actions → SSM → `~/deploy-backend.sh`). Treat a push as a production deploy.
+- Live API: https://api.eventinvit.in/api/v1 — DB is its own EC2 MySQL 8.4 (private network, no public address).
+- Render (event-management-admin-backend.onrender.com) and the Aiven DB are retired; never test against them.
+- Server env lives on EC2 (`~/apps/backend/.env`); a new env var must be added there, then `pm2 restart --update-env`.
 - Shared backend — admin panel AND vendor portal both hit this same server
 
 ## Structure
@@ -28,8 +31,8 @@ tests/           — node scripts run against a live local server
   permission → approval). Example: `services/notificationCategory.service.js` (+ its controller / routes).
 - New admin CRUD module = these three files, a few lines each. Custom rules go in `beforeSave` / `extend`
   / the router's `routes` callback — do not copy a hand-written module.
-- Stay on Sequelize. Direct SQL only for heavy report queries. Live DB is ~374 ms per query, so the rule
-  that matters is FEWEST ROUND TRIPS: parallel independent queries, includes instead of loops,
+- Stay on Sequelize. Direct SQL only for heavy report queries. Round trips still matter (the DB
+  was ~374 ms per query on Aiven; ~1 ms on the own EC2 MySQL since 2026-12-02), so keep FEWEST ROUND TRIPS: parallel independent queries, includes instead of loops,
   bulkCreate / one `UPDATE … WHERE id IN`, never one query per row (`tests/orm-vs-sql.bench.js`).
 - Before / after refactoring a module, run `node tests/crud-contract.test.js` (in-process, local DB);
   `--save` records a new baseline after an intended change.

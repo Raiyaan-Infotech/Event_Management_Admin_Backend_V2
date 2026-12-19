@@ -2517,3 +2517,18 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Client: /event/[id] layout split into a server layout (generateStaticParams [] + dynamicParams) + workspace-shell.tsx, so 9 workspace pages are cached shells; /event/[id]/edit = force-dynamic (reads ?section= on the server). /e/[token] NOT cached: tokens are 300+ chars, the cache file name fails. Local browser: workspace, other id, guests tab, edit + ?section=venue, gallery, invite link all OK, no errors.
 - Jamal committed + pushed these himself: admin b10d55c (incl. his App Studio CSS), client b89b543 (incl. e2e resume-setup.cjs, no secrets), public a2bd8c1. Live: X-Vercel-Id shows bom1 on all three; /event/:id shell MISS then HIT; admin /api/uploads -> 307 /uploads; both webp 200; public ?lang=zz 404, junk lang -> default page. /api/v1/setup/status was already 404 on the backend (route never existed), not new.
 - Jamal: stay on Vercel Hobby during testing, move frontends to AWS later.
+
+## 2026-12-19 (later 2) — items 8, 9, 10, 11 (NOT committed)
+- #8 CLAUDE.md of backend + admin: Render / vercel.app / Aiven replaced by EC2, api / admin.eventinvit.in, /api/proxy.
+- #9 CORRECTION: the admin setup check in middleware.ts is commented out, nothing calls /setup/status. Nothing to fix (only my matcher comment corrected).
+- #10 client: cached-shell layout.tsx (generateStaticParams []) on 13 more id folders; dashboard events/[id]/edit = force-dynamic (?section=). Still dynamic: the [...slug] catch-alls and /e/[token]. Local browser: 10 pages OK, no errors.
+- #11 public site: POST /api/revalidate (x-revalidate-secret = REVALIDATE_SECRET) refreshes tag `site`; backend utils/publicSiteRevalidate.js calls it 2 s after a successful /website-builder write (burst = one call per process). Off until the env values exist: Vercel REVALIDATE_SECRET; EC2 PUBLIC_SITE_REVALIDATE_URL + PUBLIC_SITE_REVALIDATE_SECRET. The 60 s timer is unchanged; raise it only after the call works on live.
+- #11 test: stub API with a copy of the live bundle: edit not shown before the call, wrong secret 401 + no change, right secret -> next visit shows the edit, 1 backend call. The real backend -> public site call was tested in two halves, not together.
+- Seen: site data over 2 MB is never cached by Next (local eventify-co = 3.9 MB, every visit hits the backend). Live = 60 KB. The local, git-ignored .env.production.local of the public site still points at Render.
+
+## 2026-12-20 — Public site refresh (#11): 4 code-review fixes (NOT committed)
+- Translate runs (SSE auto-translate stream, POST auto-translate, translate-all) now schedule the public site refresh themselves when the run ends (refreshSiteAfterRun in websiteBuilderTranslation.controller.js): the stream is a GET, and `finish` never fires once the client has gone (admin proxy stops writes at 55 s). The service reports each successful INSERT (`onSaved`), so a run that fails halfway still refreshes, and a run that saved nothing does not.
+- publicSiteRevalidate.js logs only the error name / code: err.message repeated the secret when it was malformed (line break inside).
+- Public site /api/revalidate compares byte lengths: a non-ASCII secret of the same character length = 401 (was 500).
+- Tests (stub public site, stub DB + translation, nothing real written): stream / translate-all / POST auto-translate with the client gone -> 1 call; failure after a part was saved -> 1; nothing saved, 400 or no env -> 0; 5 saves -> 1; secret not in the log. Old code fails the same checks. Route 200 / 401 cases + tsc OK. NOT tested: live, real DB, a real 55 s proxy abort.
+- Left as is: retranslate of one key (one call per language, normally far below 55 s).

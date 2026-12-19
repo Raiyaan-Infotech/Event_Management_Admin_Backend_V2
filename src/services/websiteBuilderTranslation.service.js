@@ -1088,9 +1088,14 @@ const cleanValue = (raw) =>
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
+// `onSaved` is called right after each successful INSERT, so a caller still knows
+// something was saved when a later step throws (long translate runs).
 const saveContentTranslations = async (
   companyId,
-  { section, page_slug = '', record_id = 0, language_id, values = {}, status = 'reviewed' }
+  {
+    section, page_slug = '', record_id = 0, language_id, values = {}, status = 'reviewed',
+    onSaved = () => {},
+  }
 ) => {
   const fieldKeys = Object.keys(values);
   if (fieldKeys.length === 0) {
@@ -1119,6 +1124,7 @@ const saveContentTranslations = async (
          updated_at = NOW()`,
       { replacements, type: QueryTypes.INSERT }
     );
+    onSaved();
   }
   return getContentTranslations(companyId, section, page_slug, record_id);
 };
@@ -1449,7 +1455,7 @@ const listSections = async (companyId) => {
 // UI (see the SSE route). It defaults to a no-op for the plain POST path.
 const autoTranslateContent = async (
   companyId,
-  { section, page_slug = '', record_id = 0, language_id: rawLanguageId, all_languages = true },
+  { section, page_slug = '', record_id = 0, language_id: rawLanguageId, all_languages = true, onSaved },
   onProgress = () => {}
 ) => {
   // Target languages. The section button now fills EVERY active language in one
@@ -1554,6 +1560,7 @@ const autoTranslateContent = async (
       language_id: langId,
       values,
       status: 'auto',
+      onSaved,
     });
   }
 
@@ -1623,7 +1630,7 @@ const translateAllToLanguage = async (
   // `skipSync` is for callers translating several languages in a row: the scan
   // is company-wide, not per-language, so re-running it for each one is pure
   // waste (~34s each against production).
-  { skipExisting = true, skipSync = false } = {}
+  { skipExisting = true, skipSync = false, onSaved } = {}
 ) => {
   // Route params arrive as strings; language_id from the DB is numeric. Coerce
   // up front so the "already translated" comparison below actually matches.
@@ -1683,6 +1690,7 @@ const translateAllToLanguage = async (
       language_id: languageId,
       values: { [key.field_key]: result.value },
       status: 'auto',
+      onSaved,
     });
     created += 1;
     await sleep(REQUEST_DELAY_MS);

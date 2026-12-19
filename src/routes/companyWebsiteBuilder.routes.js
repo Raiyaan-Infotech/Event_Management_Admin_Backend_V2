@@ -3,6 +3,7 @@ const controller = require('../controllers/companyWebsiteBuilder.controller');
 const translationController = require('../controllers/websiteBuilderTranslation.controller');
 const router = express.Router();
 const { isAuthenticated } = require('../middleware/auth');
+const { revalidatePublicSiteAfterWrite } = require('../utils/publicSiteRevalidate');
 
 /**
  * Who may touch the website builder, and for which company.
@@ -62,6 +63,8 @@ const websiteBuilderAccess = (req, res, next) => {
 };
 
 router.use(websiteBuilderAccess);
+// After any successful save here, the public site refreshes its pages (utils/publicSiteRevalidate.js).
+router.use(revalidatePublicSiteAfterWrite);
 
 // Website Builder Content Translations (per-section, per-language field values)
 router.get('/translations/languages', translationController.getBuilderLanguages);
