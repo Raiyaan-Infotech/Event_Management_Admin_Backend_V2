@@ -32,6 +32,9 @@ router.put('/:id',
 );
 router.patch('/:id/status', hasPermission('home_screen_templates.edit'), controller.updateStatus);
 router.patch('/:id/default', hasPermission('home_screen_templates.edit'), controller.setDefault);
+// Edit Theme: opens (first time: makes) the App Studio design. No approval, as everywhere in
+// App Studio: a draft changes nothing for guests.
+router.post('/:id/design', hasPermission('home_screen_templates.edit'), controller.openDesign);
 router.delete('/:id',
     hasPermission('home_screen_templates.delete'),
     controller.assertDeletable,

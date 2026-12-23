@@ -387,6 +387,8 @@ router.post('/availability/requests/:id/cancel', require('../controllers/eventAv
 router.get('/events', eventController.list);
 router.post('/events', eventController.create);
 router.get('/events/:id', eventController.getById);
+// The App Studio design the mobile app draws as this event's home page (2026-12-22).
+router.get('/events/:id/app-theme', eventController.appTheme);
 router.put('/events/:id', eventController.update);
 router.delete('/events/:id', eventController.remove);
 

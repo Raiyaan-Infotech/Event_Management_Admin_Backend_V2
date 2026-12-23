@@ -9,6 +9,7 @@ const {
     EventMenu,
     EventTemplate,
     HomeScreenTemplate,
+    AppStudioTheme,
     FrameStyle,
     Decoration,
 } = require('../models');
@@ -753,6 +754,37 @@ const HOST_ONLY_FIELDS = [
  * reading it here would let every guest read every event of their own host.
  */
 const getEventForViewer = async (clientId, eventId, opts = {}) => {
+    const found = await loadForViewer(clientId, eventId, opts, { include: EVENT_INCLUDE });
+    if (!found) return null;
+    const { event, isOwner } = found;
+
+    const presented = await presentOne(event, { ...opts, isOwner });
+    if (!isOwner) {
+        for (const field of HOST_ONLY_FIELDS) delete presented[field];
+        await dropBlockedWishesMenu(clientId, [presented]);
+    }
+    /*
+      Whether THIS caller owns the event, stated outright.
+
+      The app cannot work it out for itself: `website_client_id` is the field
+      that would answer it and it is stripped just above, precisely because a
+      guest may not read it. Without this flag every client had to assume it was
+      the host, so a guest was shown Edit and Delete controls that the server
+      then refused — the guest list scopes writes by `website_client_id`, which
+      is the host's id, so a participant's call matches no row.
+
+      Safe to send: it tells the caller something about themselves that they
+      already know, and names nobody else.
+    */
+    presented.is_owner = isOwner;
+    return presented;
+};
+
+/**
+ * The event, only when this person may read it: `{ event, isOwner }`, or null. The one
+ * place the rule lives; `query` = what to read of the event (attributes / include).
+ */
+const loadForViewer = async (clientId, eventId, opts = {}, query = {}) => {
     /*
       ── ONE READ OF THE EVENT, AUTHORISED IN JS ────────────────────────
       This used to read the event owner-scoped, and then — for a guest, which is
@@ -790,7 +822,7 @@ const getEventForViewer = async (clientId, eventId, opts = {}) => {
         : { event_id: eventId, participant_client_id: clientId, is_blocked: false };
 
     const [event, membership] = await Promise.all([
-        Event.findOne({ where: { id: eventId }, include: EVENT_INCLUDE }),
+        Event.findOne({ where: { id: eventId }, ...query }),
         EventParticipant.findOne({
             where: participantWhere,
             attributes: ['id'],
@@ -801,27 +833,43 @@ const getEventForViewer = async (clientId, eventId, opts = {}) => {
 
     const isOwner = Number(event.website_client_id) === Number(clientId);
     if (!isOwner && !membership) return null;
+    return { event, isOwner };
+};
 
-    const presented = await presentOne(event, { ...opts, isOwner });
-    if (!isOwner) {
-        for (const field of HOST_ONLY_FIELDS) delete presented[field];
-        await dropBlockedWishesMenu(clientId, [presented]);
-    }
-    /*
-      Whether THIS caller owns the event, stated outright.
+/**
+ * The App Studio theme an event uses, when it has a PUBLISHED design. A switched-off theme
+ * still applies to the events already using it (as home screen themes do); a deleted or
+ * never published one does not.
+ */
+const publishedTheme = async (themeId, attributes) => {
+    const id = Number(themeId);
+    if (!id) return null;
+    return AppStudioTheme.findOne({ where: { id, version: { [Op.gt]: 0 } }, attributes, raw: true });
+};
 
-      The app cannot work it out for itself: `website_client_id` is the field
-      that would answer it and it is stripped just above, precisely because a
-      guest may not read it. Without this flag every client had to assume it was
-      the host, so a guest was shown Edit and Delete controls that the server
-      then refused — the guest list scopes writes by `website_client_id`, which
-      is the host's id, so a participant's call matches no row.
-
-      Safe to send: it tells the caller something about themselves that they
-      already know, and names nobody else.
-    */
-    presented.is_owner = isOwner;
-    return presented;
+/**
+ * The event's App Studio home page for the app: `{ id, version, schema() }`.
+ * undefined = no such event for this person; null = the event uses no App Studio theme.
+ * The design (up to 1 MB) is only read when `schema()` is called, so a 304 never loads it.
+ */
+const getAppTheme = async (clientId, eventId, opts = {}) => {
+    const found = await loadForViewer(clientId, eventId, opts, {
+        attributes: ['id', 'website_client_id', 'app_studio_theme_id'],
+    });
+    if (!found) return undefined;
+    const theme = await publishedTheme(found.event.app_studio_theme_id, ['id', 'version']);
+    if (!theme) return null;
+    return {
+        id: theme.id,
+        version: theme.version,
+        schema: async () => {
+            const row = await AppStudioTheme.scope('withSchema').findOne({
+                where: { id: theme.id }, attributes: ['version', 'published_schema'], raw: true,
+            });
+            const raw = row?.published_schema;
+            return { version: row?.version, schema: typeof raw === 'string' ? JSON.parse(raw) : raw };
+        },
+    };
 };
 
 /**
@@ -971,6 +1019,7 @@ const presentOne = async (event, { platform = 'website', isOwner = true } = {}) 
         // looks like.
         attachDesign([presented], presented.company_id ?? null),
         attachHomeThemeCode(presented),
+        attachAppStudioTheme(presented),
         guestStatsFor(presented.id).then((stats) => { presented.stats = stats; }),
         contactResponsibilities(presented).then((items) => {
             presented.contact_responsibilities = items.map((r) => r.name);
@@ -1200,6 +1249,16 @@ const attachHomeThemeCode = async (row) => {
             }))
             .filter((d) => d.image_url);
     }
+    return row;
+};
+
+/**
+ * `app_studio_theme` = `{ id, version }`: the app draws that published design as the event's
+ * home page (GET /client/events/:id/app-theme) instead of the home theme. Null = none.
+ */
+const attachAppStudioTheme = async (row) => {
+    row.app_studio_theme = await publishedTheme(row.app_studio_theme_id, ['id', 'version']);
+    delete row.app_studio_theme_id;
     return row;
 };
 
@@ -2042,6 +2101,7 @@ module.exports = {
     createEvent,
     getEventById,
     getEventForViewer,
+    getAppTheme,
     listEvents,
     getDashboardStats,
     getAnalytics,

@@ -163,6 +163,11 @@ app.use('/api/v1/frame-styles', require('./routes/frameStyle.routes'));
 app.use('/api/v1/home-screen-templates', require('./routes/homeScreenTemplate.routes'));
 // Admin → App Studio (2026-12-18): mobile app screens built in the admin portal.
 app.use('/api/v1/app-studio-themes', require('./routes/appStudioTheme.routes'));
+// …and its asset library: fonts, icon libraries, colour palettes, components (2026-12-22).
+app.use('/api/v1/app-studio-fonts', require('./routes/appStudioAssets.routes').fonts);
+app.use('/api/v1/app-studio-icon-sets', require('./routes/appStudioAssets.routes').iconSets);
+app.use('/api/v1/app-studio-palettes', require('./routes/appStudioAssets.routes').palettes);
+app.use('/api/v1/app-studio-components', require('./routes/appStudioAssets.routes').components);
 app.use('/api/v1/home-screen-categories', require('./routes/homeScreenCategory.routes'));
 // Ornament images placed inside a template — corners, dividers, tops.
 app.use('/api/v1/decorations', require('./routes/decoration.routes'));

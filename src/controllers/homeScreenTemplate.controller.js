@@ -53,6 +53,12 @@ const setDefault = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, { homeScreenTemplate }, 'Default theme updated successfully');
 });
 
+const openDesign = asyncHandler(async (req, res) => {
+    const result = await service.openDesign(req.params.id, req.user.id, req.companyId);
+    if (result.created) logger.logRequest(req, `Created App Studio design ${result.app_studio_theme_id} for home screen theme ${req.params.id}`);
+    return ApiResponse.success(res, result);
+});
+
 const assignedEvents = asyncHandler(async (req, res) => {
     const result = await service.assignedEvents(req.params.id, req.query, req.companyId);
     return ApiResponse.success(res, result);
@@ -64,4 +70,4 @@ const assertDeletable = asyncHandler(async (req, res, next) => {
     next();
 });
 
-module.exports = { getAll, getStats, nextCode, getById, create, update, updateStatus, deleteById, setDefault, assignedEvents, assertDeletable };
+module.exports = { getAll, getStats, nextCode, getById, create, update, updateStatus, deleteById, setDefault, openDesign, assignedEvents, assertDeletable };

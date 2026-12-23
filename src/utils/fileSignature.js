@@ -46,7 +46,7 @@ const KIND_BY_EXT = {
     mp4: 'isobmff', mov: 'isobmff', m4v: 'isobmff', m4a: 'isobmff', '3gp': 'isobmff', aac: 'aac',
     webm: 'ebml', mp3: 'mp3', wav: 'wav', ogg: 'ogg', oga: 'ogg', flac: 'flac',
     pdf: 'pdf', json: 'json', zip: 'zip', docx: 'zip', xlsx: 'zip', pptx: 'zip',
-    doc: 'ole', xls: 'ole', ppt: 'ole', ttf: 'font', otf: 'font', woff: 'font', woff2: 'font', ttc: 'font',
+    doc: 'ole', xls: 'ole', ppt: 'ole', ttf: 'font', otf: 'font', woff: 'font', woff2: 'font', ttc: 'font', dart: 'text',
 };
 
 const ascii = (buf, start, end) => buf.subarray(start, end).toString('latin1');
@@ -72,6 +72,8 @@ const IS = {
     zip: (b) => b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && [0x0304, 0x0506, 0x0708].includes(b.readUInt16BE(2)),
     ole: (b) => b.length >= 8 && b.readUInt32BE(0) === 0xd0cf11e0 && b.readUInt32BE(4) === 0xa1b11ae1,
     font: (b) => b.length >= 4 && (b.readUInt32BE(0) === 0x00010000 || ['OTTO', 'true', 'wOFF', 'wOF2', 'ttcf'].includes(ascii(b, 0, 4))),
+    // Plain text (a .dart source file): no binary bytes. Stored as text, never run.
+    text: (b) => !b.includes(0),
     json: (b) => {
         const text = b.toString('utf8').replace(/^﻿/, '').trimStart();
         return text.startsWith('{') || text.startsWith('[');

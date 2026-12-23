@@ -24,4 +24,11 @@ const publish = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, { design }, `Version ${design.version} published`);
 });
 
-module.exports = { ...base, getDesign, saveDraft, publish };
+/** Import JSON: checks a design without saving it. Problems are the answer (200), not an error. */
+const validate = asyncHandler(async (req, res) => ApiResponse.success(res, await service.validate(req.body.schema, req.companyId)));
+
+const getCatalog = asyncHandler(async (req, res) => ApiResponse.success(res, { catalog: await service.getCatalog(req.companyId) }));
+
+const getFormat = asyncHandler(async (req, res) => ApiResponse.success(res, { format: await service.getFormat(req.query, req.companyId) }));
+
+module.exports = { ...base, getDesign, saveDraft, publish, validate, getCatalog, getFormat };

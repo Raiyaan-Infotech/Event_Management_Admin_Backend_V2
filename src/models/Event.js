@@ -121,6 +121,9 @@ module.exports = (sequelize) => {
              * Day 2 design 5, Day 3 design 7. NULL = designs 1, 2, 3… in order.
              */
             home_day_order: { type: DataTypes.JSON, allowNull: true },
+            // App Studio theme (app_studio_themes, 2026-12-22): the app draws its PUBLISHED
+            // design as the event's home page. NULL = the home screen theme above.
+            app_studio_theme_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
             primary_color: { type: DataTypes.STRING(9), allowNull: true },
             secondary_color: { type: DataTypes.STRING(9), allowNull: true },
 

@@ -112,6 +112,8 @@ db.FrameStyle = require('./FrameStyle')(sequelize, Sequelize);
 db.HomeScreenTemplate = require('./HomeScreenTemplate')(sequelize, Sequelize);
 // App Studio (2026-12-18): mobile app screens built in the admin portal.
 db.AppStudioTheme = require('./AppStudioTheme')(sequelize, Sequelize);
+// …and the fonts, icon libraries, colour palettes and components they use (2026-12-22).
+Object.assign(db, require('./AppStudioAssets')(sequelize));
 // Style master for home screen templates (Template → Home Screen Categories).
 db.HomeScreenCategory = require('./HomeScreenCategory')(sequelize, Sequelize);
 

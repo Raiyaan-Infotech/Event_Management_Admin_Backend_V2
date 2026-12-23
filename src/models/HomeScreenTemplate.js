@@ -40,6 +40,9 @@ module.exports = (sequelize) => {
         // 1 active, 0 inactive, 2 pending approval (approval middleware).
         is_active: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
         sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+        // Its App Studio design (2026-12-22), made the first time Edit Theme is pressed; one
+        // design per theme. Events do not read it yet: they keep the look coded in the app.
+        app_studio_theme_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         company_id: { type: DataTypes.INTEGER, allowNull: true },
         created_by: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         updated_by: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },

@@ -1,4 +1,4 @@
-const { Sequelize, User, HomeScreenTemplate, EventCategory, HomeScreenCategory, Event, WebsiteClient, sequelize } = require('../models');
+const { Sequelize, User, HomeScreenTemplate, AppStudioTheme, EventCategory, HomeScreenCategory, Event, WebsiteClient, sequelize } = require('../models');
 const baseService = require('./base.service');
 const ApiError = require('../utils/apiError');
 
@@ -442,6 +442,41 @@ const setDefault = async (id, userId = null, companyId = undefined) => {
     return getById(id, companyId);
 };
 
+/**
+ * Action menu → Edit Theme (2026-12-22): the theme's App Studio design, made on the first
+ * open. A new design is an empty, unpublished draft; the builder shows its sample screens
+ * until it is saved. The theme row is locked meanwhile, so a double click makes one design.
+ * Name and category belong to the theme: the design's copy follows them on every open.
+ */
+const openDesign = async (id, userId = null, companyId = undefined) => sequelize.transaction(async (transaction) => {
+    const n = Number(id);
+    const row = Number.isInteger(n) && n > 0
+        ? await HomeScreenTemplate.findByPk(n, { transaction, lock: transaction.LOCK.UPDATE })
+        : null;
+    if (!row || (companyId !== undefined && companyId !== null && row.company_id && row.company_id !== companyId)) {
+        throw ApiError.notFound('Home screen template not found');
+    }
+    if (row.screen_type === 'multi') {
+        throw ApiError.badRequest('A Multi Day theme cannot be edited in App Studio yet. Edit its details instead.');
+    }
+    const own = { name: row.name.slice(0, 120), event_category_id: row.event_category_id };
+    const design = row.app_studio_theme_id
+        ? await AppStudioTheme.findByPk(row.app_studio_theme_id, { transaction })
+        : null;
+    if (design) {
+        if (design.name !== own.name || design.event_category_id !== own.event_category_id) {
+            await design.update({ ...own, updated_by: userId }, { transaction });
+        }
+        return { app_studio_theme_id: design.id, created: false };
+    }
+    // None yet, or it was deleted in App Studio.
+    const made = await AppStudioTheme.create(
+        { ...own, company_id: row.company_id ?? companyId ?? null, created_by: userId }, { transaction },
+    );
+    await row.update({ app_studio_theme_id: made.id }, { transaction, silent: true });
+    return { app_studio_theme_id: made.id, created: true };
+});
+
 const EVENT_STATUS_LABEL = { live: 'Active', upcoming: 'Upcoming', past: 'Completed', draft: 'Draft', cancelled: 'Cancelled' };
 
 /**
@@ -637,6 +672,7 @@ module.exports = {
     deleteById,
     assertNotInUse,
     setDefault,
+    openDesign,
     assignedEvents,
     listForClient,
     eventDays,

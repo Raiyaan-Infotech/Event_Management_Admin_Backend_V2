@@ -104,6 +104,30 @@ const getById = asyncHandler(async (req, res) => {
 });
 
 /**
+ * GET /events/:id/app-theme — the PUBLISHED App Studio design the mobile app draws as this
+ * event's home page; `theme: null` when the event uses none. Same access rule as the event.
+ *
+ * The ETag is the theme's id + version, checked before the design is read: a phone that
+ * already has this version gets a 304 and no body.
+ */
+const appTheme = asyncHandler(async (req, res) => {
+    const theme = await clientEventService.getAppTheme(req.websiteClient.id, req.params.id, {
+        viewer: req.websiteClient,
+    });
+    if (theme === undefined) throw ApiError.notFound('Event not found.');
+    if (theme === null) return ApiResponse.success(res, { theme: null }, 'This event uses no App Studio theme');
+
+    const tag = (version) => `W/"app-theme-${theme.id}-v${version}"`;
+    res.set('ETag', tag(theme.version));
+    if (req.fresh) return res.status(304).end();
+
+    const { version, schema } = await theme.schema();
+    if (!schema) return ApiResponse.success(res, { theme: null }, 'This event uses no App Studio theme');
+    res.set('ETag', tag(version)); // published again between the two reads
+    return ApiResponse.success(res, { theme: { id: theme.id, version, schema } }, 'Theme retrieved');
+});
+
+/**
  * Create an event. The QR code is issued in the same transaction, so the
  * response always carries a `qr_token` — the wizard's success step can render
  * the code immediately without a second request.
@@ -203,5 +227,5 @@ const removeFromWishlist = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, data, 'Removed from wishlist');
 });
 
-module.exports = { list, stats, analytics, getById, create, update, remove, decodeQr, uploadCover, uploadInvitationImage,
+module.exports = { list, stats, analytics, getById, appTheme, create, update, remove, decodeQr, uploadCover, uploadInvitationImage,
     wishlist, addToWishlist, removeFromWishlist };

@@ -2542,3 +2542,47 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Tests: same script on old and new, 28 upload routes, real app + real multer, controllers / sign-in / storage stubbed: valid files, size, wrong / fake type, SVG script, wrong field, two files, Tamil / Arabic names, aborts, broken multipart, crafted names. All 28 routes answer 401 without sign-in before multer runs. Whole app loads; 4 DB-free tests pass; msg91-whatsapp-otp.test.js needs the DB (not multer), not run properly.
 - Differences: a file of exactly the limit is accepted (was refused); "Unexpected field" now reads "Unexpected file field"; %22 in a file name becomes a quote; an aborted upload now ends the request (before it never finished).
 - NOT tested: real S3 / DB save after upload, live, Node version on EC2 (multer needs >= 10.16; our AWS packages already need >= 20).
+
+## 2026-12-22 — App Studio asset library: fonts, icon libraries, palettes, components (NOT committed)
+- Backend: 4 new tables (app_studio_fonts, _icon_sets, _palettes, _components), created on start from migrations/sql/20261222-app-studio-assets.sql. Routes /app-studio-fonts, -icon-sets, -palettes, -components; themes got GET /catalog, GET /format, POST /validate. The 28 old component types are now rows, seeded per company from services/appStudioCatalog.js.
+- Admin: App Studio > Library (Fonts, Icons, Colours, Components). Builder: palette, heading + body font, icon library, colour names, icon picker, light/dark preview, Import JSON with checks, JSON format for other tools.
+- Draft keeps ids and colour names; Publish stores real values (light + dark) and file URLs, so later library edits do not change a published theme. Palette role on_primary is optional: empty = white or near-black, whichever reads better.
+- Old bug fixed: bodyTransform renamed every camelCase key in App Studio designs, so saves lost parentId, dataSource, fontSize, fontWeight, borders and theme colour/font. The design and validate paths are now exempt. Values already lost cannot be recovered; open and check old themes (live too).
+- Also fixed: a new Button had "Navigate" with no screen, which blocked Save; it now starts with no action.
+- Tests (local only): API 78/78, real asset files 10/10, browser 34/34, tsc + next build OK. Test rows and files removed.
+- NOT tested: S3 storage, live, an editor role other than Super Admin. The mobile app does not read any of this yet.
+- **7 layout parts (later the same day, NOT committed), from Jamal's wedding home picture (layout only):**
+  - New components `curved_hero` (same options as AppCurvedPhotoHero in the app), `section_title`, `top_buttons`. New looks on old ones: countdown `style: card` (title pill), venue `style: photo_card`, menus `style: cards` + `menuIcons`, bottom `items` (2-5), button `position`. Old designs stay on the classic look.
+  - Menus: a design only picks icons per slug; which menus show = participant.enabledMenus. No icon set = defaultIcon (filled in at Publish).
+  - New tap actions go_back, open_app_page (home, my_events, notifications, settings, profile, scan_qr). minAppVersion becomes 2.1.0 only when a new part / look / action is used (app today = 0.1.0, draws none of it).
+  - Colours left out by an imported JSON or a new piece = palette role when the theme has a palette. Saved designs are never filled in.
+  - Code: appStudioCatalog.js (definitions, MENUS), appStudioSchema.js (checks, snapshot), utils/contrast.js; admin studio-parts.jsx (preview + list editors).
+  - Tests, local: API 86/86, browser 26/26, tsc + next build OK. Screenshots Documents\EventInvite_Portal_Test\2026-12-22_app-studio-parts. Test rows + files removed. No theme JSON left in the DB.
+- **First real theme "Emerald Garden" (later the same day, NOT committed), LOCAL DB only:** theme #23 (Wedding, v1 published), http://localhost:3002/admin/app-studio/23. Uploaded in the Library: fonts Fraunces #30, Figtree #31, Noto Sans Tamil #32, EventInvit Icons #17, palette Emerald & Champagne #13. Design file: Downloads\EventInvit_Theme_Assets\theme.json (its ids are the local ones; on live they will differ).
+  - Preview fixes (studio-parts.jsx, studio.scoped.css): no line at the venue photo's fade, venue pin beside the words, hero date always on one line, hero top shade takes the page colour on a light page. Pieces without a picture show a free sample photo in the preview only (public/images/app-studio), never saved.
+  - The app's AppCurvedPhotoHero must follow: date on one line, and a LIGHT top shade on a light page (it is always black today). Names, date and venue in a design are samples; the app must use the event's own data.
+  - A theme has no slot for a backup font, so Noto Sans Tamil is only in the Library so far.
+  - minAppVersion is 2.1.0 but the app is 0.1.0; nothing compares them yet.
+- **Emerald Garden in the mobile app (later the same day, NOT committed), LOCAL only, checked on the Redmi:**
+  - Backend: `events.app_studio_theme_id` (nullable, added on start; sql/20261222-event-app-studio-theme.sql). Event detail has `app_studio_theme {id, version}`; GET /client/events/:id/app-theme gives the published snapshot only (never the draft), ETag / 304. No picker in the client portal yet: the column is set by hand.
+  - App: features/participant/event/studio (theme model + page), app_event_blocks.dart, theme_file_service.dart (runtime fonts / icons, cached), event_theme_repository.dart. Unknown parts are skipped (also the older App Studio types, e.g. classic `hero`). No theme, or a theme that cannot load = today's page. Offline = last saved theme.
+  - Version check: minAppVersion is compared with `StudioTheme.supports` ('2.1.0' = what the renderer can draw), not with the pubspec version (0.1.0, unchanged). Raise it when the app learns new parts.
+  - Bottom bar items can have `raised: true` (one per bar; App Studio "Raised button"). New bars start with a raised Scan QR; saved designs are unchanged. Emerald Garden = v2 with Scan QR; Downloads theme.json updated. A new published version reaches the app without a new build.
+  - Fixed: the builder header said "v1 published" for v2. Only the label (docFromSchema read the number inside the draft); design and saves were always right.
+  - PUSH_ENABLED=false (dart-define) keeps a local build from registering for push; default true.
+  - Tests: event theme 15/15, raised item 3/3, app studio tests pass, tsc OK. Screenshots Documents\EventInvite_Portal_Test\2026-12-22_emerald-garden\redmi (contact_sheet.png).
+  - Old problems seen, not touched: event-organizer-access.test.js 2 fail; guest_files_test, my_events_screen_test, toggle_guest_test do not load (removed code).
+  - Local test rows, kept for the phone: events 125-128, participants 662-665, client 108, uploads/event-covers/qa-theme-*.webp. Test app on the phones = com.eventinvite.app.v2.local ("EventInvit LOCAL"), separate from the live app.
+  - NOT tested: live, S3 files, iOS, OnePlus dark / menus / offline / Scan QR bar. Open: "Invitation" shows as a menu and as a button (Jamal decides).
+- **Edit Theme opens App Studio (later the same day, NOT committed), LOCAL only:**
+  - Sidebar: the App Studio entry is gone; its pages and links are unchanged. Home Screen Themes stays highlighted on App Studio pages and has an "App Studio" button (the App Studio list).
+  - Edit Theme (list, grid, details page) = that theme's design in App Studio; Back returns to where it was opened. "Theme Details" = the old form. Multi Day: Edit Theme still opens the form (App Studio has no days).
+  - Backend: `home_screen_templates.app_studio_theme_id` (nullable, unique, added on start; sql/20261222-home-theme-design.sql). POST /home-screen-templates/:id/design (permission home_screen_templates.edit, no approval) makes the design once, unpublished. Its name and category follow the theme and are read-only in the builder. A design deleted in App Studio is made again on the next Edit Theme.
+  - A new design shows sample screens, not the theme's current app look; nothing is stored in it until Save. Publishing it changes no event (events read only events.app_studio_theme_id); the builder says so.
+  - Tests, local: API 18/18, browser all passed (incl. double click, 403, old links), tsc + next build OK. Test rows removed; Emerald Garden still v2. Screenshot Documents\EventInvite_Portal_Test\2026-12-22_edit-theme-route.
+  - NOT tested: live, a real phone.
+
+## 2026-12-23 — App Studio release
+- Live DB backup first: backend server ~/db-backups/event_v2_20261223_034520_before-app-studio.sql.gz (5.9 MB, owner-only, 158 of 158 tables, "Dump completed").
+- Pushed: the 2026-12-22 App Studio work below 2026-12-20 (entries still say "NOT committed" as written that day). Live results are added after the deploy checks.
+- App commit leaves out: scan_qr_screen.dart, pubspec.yaml, integration_test/, the older test files, and the two widget tests that need the untracked _harness.dart (app_curved_photo_hero_test, studio_home_page_test).
