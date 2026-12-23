@@ -35,8 +35,16 @@ const transformObjectKeys = (obj) => {
  */
 const KEEP_AS_SENT = /^\/api\/v1\/app-studio-themes\/(\d+\/design|validate)\/?$/;
 
+/** A theme sent together with its design (2026-12-23): only `schema` stays as sent. */
+const KEEP_SCHEMA = /^\/api\/v1\/home-screen-templates(\/\d+\/design)?\/?$/;
+
 const bodyTransform = (req, res, next) => {
   if (KEEP_AS_SENT.test(req.path)) return next();
+  if (KEEP_SCHEMA.test(req.path) && req.body && req.body.schema !== undefined) {
+    const { schema, ...rest } = req.body;
+    req.body = { ...transformObjectKeys(rest), schema };
+    return next();
+  }
   if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
     req.body = transformObjectKeys(req.body);
   }

@@ -593,17 +593,10 @@ const createEvent = async (clientId, body) => {
     const { data, plan } = await normalise(clientId, body, { partial: false, bookingId: booking?.id ?? null });
 
     // No theme picked: the category's default theme (Home Screen Themes → Set as Default),
-    // when it suits the event's days (a Multi Day default is skipped for a one-day event).
+    // else the default for all categories, when it suits the event's days (a Multi Day default is skipped for a one-day event).
     const homeThemes = require('./homeScreenTemplate.service');
     if (!data.home_screen_template_id && data.event_category_id) {
-        const fallback = await HomeScreenTemplate.findOne({
-            where: { event_category_id: data.event_category_id, is_default: 1, is_active: 1 },
-            attributes: ['id', 'screen_type', 'day_images'],
-            raw: true,
-        });
-        if (fallback && !homeThemes.themeFitError(fallback, data.start_date, data.end_date)) {
-            data.home_screen_template_id = fallback.id;
-        }
+        data.home_screen_template_id = await homeThemes.defaultThemeId(data.event_category_id, data.start_date, data.end_date);
     } else if (data.home_screen_template_id) {
         // Single Day / Multi Day (2026-12-12): a Multi Day theme needs a design for every event day.
         await homeThemes.assertThemeFits(data.home_screen_template_id, data.start_date, data.end_date);
@@ -837,14 +830,27 @@ const loadForViewer = async (clientId, eventId, opts = {}, query = {}) => {
 };
 
 /**
- * The App Studio theme an event uses, when it has a PUBLISHED design. A switched-off theme
- * still applies to the events already using it (as home screen themes do); a deleted or
- * never published one does not.
+ * The PUBLISHED App Studio design each event is drawn with: Map(event id → { id, version }).
+ * It is the design of the event's home theme (2026-12-23); without one, the design set on the
+ * event itself (events.app_studio_theme_id, older events). A switched-off theme still applies
+ * to the events already using it; a deleted or never published design does not.
+ * Two queries for any number of events.
  */
-const publishedTheme = async (themeId, attributes) => {
-    const id = Number(themeId);
-    if (!id) return null;
-    return AppStudioTheme.findOne({ where: { id, version: { [Op.gt]: 0 } }, attributes, raw: true });
+const eventDesigns = async (events) => {
+    const homeIds = [...new Set(events.map((e) => Number(e.home_screen_template_id)).filter(Boolean))];
+    const homes = homeIds.length
+        ? await HomeScreenTemplate.findAll({ where: { id: { [Op.in]: homeIds } }, attributes: ['id', 'app_studio_theme_id'], raw: true })
+        : [];
+    const designOf = new Map(homes.map((h) => [Number(h.id), Number(h.app_studio_theme_id)]));
+    const wanted = events.map((e) => [
+        e.id, [designOf.get(Number(e.home_screen_template_id)), Number(e.app_studio_theme_id)].filter(Boolean),
+    ]);
+    const ids = [...new Set(wanted.flatMap(([, list]) => list))];
+    const rows = ids.length
+        ? await AppStudioTheme.findAll({ where: { id: { [Op.in]: ids }, version: { [Op.gt]: 0 } }, attributes: ['id', 'version'], raw: true })
+        : [];
+    const published = new Map(rows.map((r) => [Number(r.id), r]));
+    return new Map(wanted.map(([id, list]) => [id, published.get(list.find((n) => published.has(n))) ?? null]));
 };
 
 /**
@@ -854,10 +860,10 @@ const publishedTheme = async (themeId, attributes) => {
  */
 const getAppTheme = async (clientId, eventId, opts = {}) => {
     const found = await loadForViewer(clientId, eventId, opts, {
-        attributes: ['id', 'website_client_id', 'app_studio_theme_id'],
+        attributes: ['id', 'website_client_id', 'home_screen_template_id', 'app_studio_theme_id'],
     });
     if (!found) return undefined;
-    const theme = await publishedTheme(found.event.app_studio_theme_id, ['id', 'version']);
+    const theme = (await eventDesigns([found.event])).get(found.event.id);
     if (!theme) return null;
     return {
         id: theme.id,
@@ -1257,7 +1263,7 @@ const attachHomeThemeCode = async (row) => {
  * home page (GET /client/events/:id/app-theme) instead of the home theme. Null = none.
  */
 const attachAppStudioTheme = async (row) => {
-    row.app_studio_theme = await publishedTheme(row.app_studio_theme_id, ['id', 'version']);
+    row.app_studio_theme = (await eventDesigns([row])).get(row.id);
     delete row.app_studio_theme_id;
     return row;
 };
@@ -1482,6 +1488,10 @@ const listEvents = async (clientId, query = {}) => {
         row.downloads_count = Number(c?.downloads_count) || 0;
         return row;
     });
+
+    // The app opens an event offline from its list row: the row names the design too.
+    const designs = await eventDesigns(presented);
+    for (const row of presented) row.app_studio_theme_id = designs.get(row.id)?.id ?? null;
 
     return {
         rows: await attachDesign(presented, rows[0]?.company_id ?? null),
@@ -1824,6 +1834,10 @@ const updateEvent = async (clientId, eventId, body) => {
         await require('./homeScreenTemplate.service').assertThemeFits(
             data.home_screen_template_id, data.start_date ?? event.start_date, data.end_date ?? event.end_date,
         );
+    }
+    // Another theme was picked: it decides the design, not one set on the event by hand before.
+    if ('home_screen_template_id' in data && Number(data.home_screen_template_id) !== Number(event.home_screen_template_id)) {
+        data.app_studio_theme_id = null;
     }
 
     // Event Availability: re-checked only when the dates or the category actually change.

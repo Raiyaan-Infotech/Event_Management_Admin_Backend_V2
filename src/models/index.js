@@ -69,6 +69,9 @@ db.WhatsAppConfig = require('./WhatsAppConfig')(sequelize, Sequelize);
 db.Vendor = require('./Vendor')(sequelize, Sequelize);
 db.VendorClient = require('./VendorClient')(sequelize, Sequelize);
 
+// Public website contact form messages, their notes, replies and follow-ups (2026-12-23)
+Object.assign(db, require('./ContactMessages')(sequelize));
+
 // Website builder color palettes
 db.ColorPalette = require('./ColorPalette')(sequelize, Sequelize);
 
@@ -114,6 +117,8 @@ db.HomeScreenTemplate = require('./HomeScreenTemplate')(sequelize, Sequelize);
 db.AppStudioTheme = require('./AppStudioTheme')(sequelize, Sequelize);
 // …and the fonts, icon libraries, colour palettes and components they use (2026-12-22).
 Object.assign(db, require('./AppStudioAssets')(sequelize));
+// …which mostly come from the project's UI library ZIP (2026-12-23).
+db.AppStudioLibrary = require('./AppStudioLibrary')(sequelize);
 // Style master for home screen templates (Template → Home Screen Categories).
 db.HomeScreenCategory = require('./HomeScreenCategory')(sequelize, Sequelize);
 

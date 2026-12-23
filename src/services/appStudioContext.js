@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const {
-    sequelize, AppStudioFont, AppStudioIconSet, AppStudioPalette, AppStudioComponent,
+    sequelize, AppStudioFont, AppStudioIconSet, AppStudioPalette, AppStudioComponent, AppStudioLibrary,
 } = require('../models');
 const { BUILTIN_COMPONENTS, COLOR_ROLES } = require('./appStudioCatalog');
 const { readableOn } = require('../utils/contrast');
@@ -87,6 +87,22 @@ const plainAsset = (row, jsonFields) => {
 
 const one = (Model, id, companyId) => (toId(id) ? Model.findOne({ where: { id: toId(id), company_id: companyId } }) : null);
 
+/** The project library's look, which new themes start with; null = no library uploaded yet. */
+const libraryLook = async (companyId) => {
+    const row = await AppStudioLibrary.findOne({ where: { company_id: companyId } });
+    return row && {
+        name: row.name, project: row.project, version: row.version,
+        headingFontId: row.heading_font_id, bodyFontId: row.body_font_id, iconSetId: row.icon_set_id, paletteId: row.palette_id,
+    };
+};
+
+const LOOK_IDS = ['headingFontId', 'bodyFontId', 'iconSetId', 'paletteId'];
+/** Fills the look ids a theme block does not mention with the project library's; null = "none" and stays. */
+const withLibraryLook = (theme, look) => ({
+    ...(look ? Object.fromEntries(LOOK_IDS.map((k) => [k, look[k]])) : {}),
+    ...Object.fromEntries(Object.entries(theme || {}).filter(([k, v]) => v !== undefined || !LOOK_IDS.includes(k))),
+});
+
 /** `schema` = the design (object or JSON text); only its theme ids are read here. */
 const loadContext = async (schema, companyId) => {
     const theme = (parse(schema) || {}).theme || {};
@@ -144,4 +160,4 @@ const designHash = (design) => {
     return crypto.createHash('sha1').update(JSON.stringify(sortKeys(rest))).digest('hex');
 };
 
-module.exports = { resolvePalette, parse, toId, ensureBuiltins, listComponents, loadContext, loadUsage, designHash };
+module.exports = { resolvePalette, parse, toId, ensureBuiltins, listComponents, libraryLook, withLibraryLook, LOOK_IDS, loadContext, loadUsage, designHash };

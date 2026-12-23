@@ -1,5 +1,5 @@
 const {
-    AppStudioFont, AppStudioIconSet, AppStudioPalette, AppStudioComponent,
+    AppStudioFont, AppStudioIconSet, AppStudioPalette, AppStudioComponent, AppStudioLibrary,
 } = require('../models');
 const crud = require('./crud.service');
 const mediaService = require('./media.service');
@@ -36,6 +36,15 @@ const checkName = (payload, what, rule = NAME) => {
 
 const upload = (file, folder, companyId) => mediaService.upload(file, { folder }, companyId);
 
+/** Ids of the rows that are part of the project library now. */
+const libraryRows = async (kind, companyId) => {
+    const lib = kind === 'type' ? null : await AppStudioLibrary.findOne({ where: { company_id: companyId } });
+    if (!lib) return new Set();
+    const items = parse(lib.items);
+    const current = (group) => Object.values(group).filter((x) => x.current).map((x) => x.id);
+    return new Set({ fontId: current(items.fonts), paletteId: current(items.palettes), iconSetId: [lib.icon_set_id] }[kind] || []);
+};
+
 /** crud.build + "used by" on every list row + the in-use check on delete. */
 const build = (cfg, { kind, keyOf = (r) => r.id, title, jsonFields = [], beforeRemove, extend }) => {
     const plain = (r) => {
@@ -50,8 +59,8 @@ const build = (cfg, { kind, keyOf = (r) => r.id, title, jsonFields = [], beforeR
         reload: true,
         decorateList: async (rows) => {
             if (!rows.length) return rows;
-            const usedBy = await loadUsage(rows[0].company_id);
-            return rows.map((r) => ({ ...plain(r), used_by: usedBy(kind, keyOf(r)) }));
+            const [usedBy, inLibrary] = await Promise.all([loadUsage(rows[0].company_id), libraryRows(kind, rows[0].company_id)]);
+            return rows.map((r) => ({ ...plain(r), used_by: usedBy(kind, keyOf(r)), in_library: inLibrary.has(r.id) }));
         },
         extend: (base) => {
             // A copy: the methods returned here replace the kit's own on `base` itself.
@@ -64,6 +73,9 @@ const build = (cfg, { kind, keyOf = (r) => r.id, title, jsonFields = [], beforeR
             const remove = async (id, userId, companyId) => {
                 const row = await load(id, companyId);
                 if (beforeRemove) beforeRemove(row);
+                if ((await libraryRows(kind, companyId)).has(row.id)) {
+                    throw ApiError.badRequest(`${title} "${row.name}" belongs to the project library, so it cannot be deleted. Switch it off to hide it from the builder.`);
+                }
                 const names = (await loadUsage(companyId))(kind, keyOf(row));
                 if (names.length) {
                     const list = names.slice(0, 5).map((n) => `"${n}"`).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
@@ -158,6 +170,21 @@ const fonts = build({
 
 /* ------------------------------------------------------------ icon sets -- */
 
+/** Both files of an icon library, checked against each other: { font, format, glyphs }. */
+const readIconFiles = (files) => {
+    const font = files.font?.[0];
+    const config = files.config?.[0];
+    if (!font || !config) throw ApiError.badRequest('Add both files: the icon font (.ttf / .otf) and its config file (.json).');
+    assertFont(font, 'Icon font');
+    const { format, glyphs } = parseIconConfig(config.buffer);
+    const hasGlyph = glyphLookup(font.buffer);
+    const missing = Object.keys(glyphs).filter((n) => !hasGlyph(glyphs[n]));
+    if (missing.length) {
+        throw ApiError.badRequest(`The font and the config file do not belong together: ${missing.length} icon${missing.length > 1 ? 's are' : ' is'} not in the font (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''}).`);
+    }
+    return { font, format, glyphs };
+};
+
 const iconSets = build({
     Model: AppStudioIconSet,
     modelName: 'AppStudioIconSet',
@@ -170,19 +197,6 @@ const iconSets = build({
     kind: 'iconSetId',
     title: 'Icon library',
     extend: (kit, { load, plain }) => {
-        const read = (files) => {
-            const font = files.font?.[0];
-            const config = files.config?.[0];
-            if (!font || !config) throw ApiError.badRequest('Add both files: the icon font (.ttf / .otf) and its config file (.json).');
-            assertFont(font, 'Icon font');
-            const { format, glyphs } = parseIconConfig(config.buffer);
-            const hasGlyph = glyphLookup(font.buffer);
-            const missing = Object.keys(glyphs).filter((n) => !hasGlyph(glyphs[n]));
-            if (missing.length) {
-                throw ApiError.badRequest(`The font and the config file do not belong together: ${missing.length} icon${missing.length > 1 ? 's are' : ' is'} not in the font (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''}).`);
-            }
-            return { font, format, glyphs };
-        };
         const store = async ({ font, format, glyphs }, companyId) => ({
             font_url: (await upload(font, 'app-studio-icons', companyId)).url,
             font_name: String(font.originalname).slice(0, 200),
@@ -195,7 +209,7 @@ const iconSets = build({
                 const payload = { name: body.name ?? '' };
                 checkName(payload, 'Icon library');
                 if (!payload.name) throw ApiError.badRequest('Icon library name is required');
-                const parsed = read(files);
+                const parsed = readIconFiles(files);
                 if (await AppStudioIconSet.findOne({ where: { name: payload.name, company_id: companyId }, attributes: ['id'] })) {
                     throw ApiError.badRequest(`An icon library named "${payload.name}" already exists.`);
                 }
@@ -207,7 +221,7 @@ const iconSets = build({
                 if (body.name !== undefined) patch.name = body.name;
                 if (body.is_active !== undefined) patch.is_active = Number(body.is_active) ? 1 : 0;
                 if (files.font?.[0] || files.config?.[0]) {
-                    Object.assign(patch, await store(read(files), companyId), { version: row.version + 1 });
+                    Object.assign(patch, await store(readIconFiles(files), companyId), { version: row.version + 1 });
                 }
                 return plain(await kit.update(id, patch, userId, companyId));
             },
@@ -231,7 +245,7 @@ const cleanColors = (raw, mode) => {
     if (!isObj(raw)) throw ApiError.badRequest(`Give the ${mode} colours.`);
     const roles = COLOR_ROLES.filter((role) => role !== 'on_primary' || raw.on_primary);
     return Object.fromEntries(roles.map((role) => {
-        const v = String(raw[role] ?? '').trim();
+        const v = typeof raw[role] === 'string' ? raw[role].trim() : '';
         if (!HEX.test(v)) throw ApiError.badRequest(`${mode === 'dark' ? 'Dark' : 'Light'} ${role}: give a colour as #RRGGBB.`);
         return [role, v.toUpperCase()];
     }));
@@ -415,4 +429,4 @@ const components = build({
     }),
 });
 
-module.exports = { fonts, iconSets, palettes, components, WEIGHTS };
+module.exports = { fonts, iconSets, palettes, components, WEIGHTS, NAME, readIconFiles, cleanColors, sameColors };

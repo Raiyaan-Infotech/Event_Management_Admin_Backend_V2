@@ -1,0 +1,106 @@
+/**
+ * Reply via Email to a contact form message (2026-12-23). Uses the project's own sender
+ * (emailSender.sendDirect: Amazon SES when set in env, else a saved Email Configuration) and
+ * keeps every reply in contact_message_replies.
+ */
+const { EmailConfig, EmailTemplate, ContactReply, sequelize, Sequelize } = require('../models');
+const ApiError = require('../utils/apiError');
+const { cleanHtml } = require('../utils/sanitizeHtml');
+const emailSender = require('./emailSender.service');
+const sesMailer = require('./sesMailer.service');
+const contacts = require('./contactMessage.service');
+const logger = require('../utils/logger');
+
+const NOT_SET_UP = 'Email sending is not set up yet. Add an Email Configuration (or the Amazon SES settings) first.';
+const BODY_MAX = 200000;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fill = (tpl, values) => String(tpl || '').replace(/{{\s*(\w+)\s*}}/g, (all, key) => (key in values ? values[key] : ''));
+
+/** Addresses a reply can really be sent from. Empty = email is not set up. */
+const senders = async (companyId) => {
+    const configs = await EmailConfig.findAll({
+        where: { company_id: companyId, is_active: 1 }, attributes: ['id', 'from_email', 'is_default'], order: [['is_default', 'DESC'], ['id', 'ASC']],
+    });
+    return [
+        ...(sesMailer.isConfigured() ? [{ id: 'ses', email: sesMailer.fromEmail() }] : []),
+        ...configs.filter((c) => c.from_email).map((c) => ({ id: String(c.id), email: c.from_email })),
+    ];
+};
+
+/** What the Reply via Email popup needs: To, From choices, templates already filled for this person. */
+const options = async (companyId, id) => {
+    const contact = await contacts.find(companyId, id);
+    const [from, templates] = await Promise.all([
+        senders(companyId),
+        EmailTemplate.findAll({
+            where: { company_id: companyId, type: 'template', is_active: 1 }, attributes: ['id', 'name', 'slug', 'subject', 'body'], order: [['name', 'ASC']], limit: 100,
+        }),
+    ]);
+    const subject = contact.subject || 'Your enquiry';
+    const values = { name: contact.name, first_name: contact.name.split(/\s+/)[0], email: contact.email, subject };
+    const safe = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, escapeHtml(v)]));
+    return {
+        to: contact.email,
+        subject: `Re: ${subject}`.slice(0, 200),
+        senders: from,
+        not_set_up: from.length ? null : NOT_SET_UP,
+        templates: templates.map((t) => ({
+            id: t.id, name: t.name, is_default: t.slug.startsWith('contact_enquiry_response'), subject: fill(t.subject, values).slice(0, 200), body: cleanHtml(fill(t.body, safe)),
+        })),
+    };
+};
+
+/** The address shown on the company's own website: customers' answers go there, not to no-reply@. */
+const replyAddress = async (companyId) => {
+    const [row] = await sequelize.query(
+        'SELECT email FROM company_website_contact_settings WHERE company_id = :companyId ORDER BY id ASC LIMIT 1',
+        { replacements: { companyId }, type: Sequelize.QueryTypes.SELECT },
+    );
+    return EMAIL_RE.test(row?.email || '') ? row.email : undefined;
+};
+
+const send = async (companyId, id, body, files, userId) => {
+    const contact = await contacts.find(companyId, id);
+    const subject = contacts.text(body.subject, 'Subject', { max: 200, required: true }).replace(/[\r\n]+/g, ' ');
+    // The editor writes <strike>, which the cleaner does not know; <s> is the same thing.
+    const html = cleanHtml(String(body.body || '').replace(/<(\/?)strike>/gi, '<$1s>'));
+    if (html.length > BODY_MAX) throw ApiError.badRequest('This message is too long.');
+    if (!sesMailer.htmlToText(html).trim() && !/<img/i.test(html)) throw ApiError.badRequest('Please write a message.');
+    const from = await senders(companyId);
+    if (!from.length) throw ApiError.serviceUnavailable(NOT_SET_UP);
+    const sender = from.find((s) => s.id === String(body.from));
+    if (!sender) throw ApiError.badRequest('Please choose who the email is from.');
+
+    // Saved first: an email that went out is never missing from the history.
+    const reply = await ContactReply.create({
+        contact_message_id: contact.id, to_email: contact.email, from_email: sender.email, subject, body: html,
+        attachments: files.map((f) => ({ name: f.originalname, size: f.size })), created_by: userId,
+    });
+    let result;
+    try {
+        result = await emailSender.sendDirect({
+            to: contact.email,
+            subject,
+            body: html,
+            companyId,
+            configId: sender.id === 'ses' ? undefined : Number(sender.id),
+            replyTo: await replyAddress(companyId),
+            attachments: files.map((f) => ({ filename: f.originalname, content: f.buffer, contentType: f.mimetype })),
+        });
+    } catch (err) {
+        await reply.update({ status: 'failed', error: String(err.message).slice(0, 500) });
+        // The provider's own words can name accounts and hosts: kept in the row and the log only.
+        logger.logError(err);
+        throw new ApiError('The email could not be sent, so nothing was sent to this person. Please check the email settings and try again.', 502);
+    }
+    await reply.update({ status: 'sent', provider_message_id: result.messageId || null });
+    await contacts.addEvent(contact.id, 'reply_sent', { reply_id: reply.id, subject, to: contact.email }, userId);
+    if (String(body.set_awaiting) === 'true' && contact.status !== 'awaiting_reply') {
+        await contacts.setStatus(companyId, contact.id, { status: 'awaiting_reply' }, userId);
+    }
+    return { id: reply.id, to: contact.email };
+};
+
+module.exports = { options, send };

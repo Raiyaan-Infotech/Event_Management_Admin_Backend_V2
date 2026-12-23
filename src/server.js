@@ -20,6 +20,9 @@ async function startServer() {
     // App Studio themes table (2026-12-18). Awaited: the model reads it on every query.
     await require('./database/ensureAppStudio').ensureAppStudio().catch((e) =>
       console.error('App Studio table check failed:', e.message));
+    // Contact Messages tables (2026-12-23). Awaited: the public form and the admin list read them.
+    await require('./database/ensureContactMessages').ensureContactMessages().catch((e) =>
+      console.error('Contact messages schema check failed:', e.message));
     // invitation_sends.payload + template_code (2026-12-15). Awaited: the model reads them.
     await require('./database/ensureInvitationSendPayload').ensureInvitationSendPayload().catch((e) =>
       console.error('Invitation send schema check failed:', e.message));

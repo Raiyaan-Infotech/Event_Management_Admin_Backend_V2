@@ -79,4 +79,18 @@ const refreshLimiter = rateLimit({
     handler: handler('Too many requests. Please wait a moment and try again.'),
 });
 
-module.exports = { authLimiter, codeLimiter, refreshLimiter };
+/**
+ * The public website's contact form: enough for a family or office behind one address,
+ * too few to fill the admin's inbox. Refused messages count too.
+ */
+const contactLimiter = rateLimit({
+    store: new MySqlRateLimitStore('contact'),
+    passOnStoreError: true,
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: handler('You have sent several messages. Please wait a few minutes and try again.'),
+});
+
+module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter };

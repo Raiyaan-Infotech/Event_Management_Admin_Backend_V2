@@ -12,12 +12,17 @@ const path = require('path');
  * The asset library tables (2026-12-22: fonts, icon sets, palettes, components) come from
  * migrations/sql/20261222-app-studio-assets.sql, read here so there is one copy of the SQL.
  *
+ * The project library table (2026-12-23) likewise: migrations/sql/20261223-app-studio-library.sql.
+ *
  * events.app_studio_theme_id (2026-12-22): the theme an event's home page is drawn with in
  * the mobile app; NULL = its home screen theme, as before. The Event model reads it on every
  * event query. Same SQL: migrations/sql/20261222-event-app-studio-theme.sql
  *
  * home_screen_templates.app_studio_theme_id (2026-12-22): the design "Edit Theme" opens, one
  * per theme. Same SQL: migrations/sql/20261222-home-theme-design.sql
+ *
+ * home_screen_templates.app_studio_only (2026-12-23): 1 = made with the short Create Theme form.
+ * Same SQL: migrations/sql/20261223-home-theme-studio-only.sql
  */
 const SQL = `CREATE TABLE IF NOT EXISTS \`app_studio_themes\` (
   \`id\` INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -40,8 +45,8 @@ const SQL = `CREATE TABLE IF NOT EXISTS \`app_studio_themes\` (
   KEY \`ix_app_studio_themes_company\` (\`company_id\`, \`deleted_at\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
-const ASSETS_SQL = path.join(__dirname, 'migrations/sql/20261222-app-studio-assets.sql');
-const TABLES = ['app_studio_themes', 'app_studio_fonts', 'app_studio_icon_sets', 'app_studio_palettes', 'app_studio_components'];
+const SQL_FILES = ['20261222-app-studio-assets.sql', '20261223-app-studio-library.sql'].map((f) => path.join(__dirname, 'migrations/sql', f));
+const TABLES = ['app_studio_themes', 'app_studio_fonts', 'app_studio_icon_sets', 'app_studio_palettes', 'app_studio_components', 'app_studio_libraries'];
 
 const ensureEventColumn = async (sequelize) => {
     const [[has]] = await sequelize.query(
@@ -73,10 +78,26 @@ const ensureHomeThemeColumn = async (sequelize) => {
     }
 };
 
+const ensureStudioOnlyColumn = async (sequelize) => {
+    const [[state]] = await sequelize.query(
+        `SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'home_screen_templates') AS tbl,
+                (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'home_screen_templates' AND COLUMN_NAME = 'app_studio_only') AS col`,
+    );
+    if (!Number(state.tbl) || Number(state.col)) return;
+    try {
+        await sequelize.query("ALTER TABLE `home_screen_templates` ADD COLUMN `app_studio_only` TINYINT NOT NULL DEFAULT 0 COMMENT '1 = its only look is its App Studio design; not offered to clients yet'");
+        console.log('[app studio] added home_screen_templates.app_studio_only');
+    } catch (e) {
+        // The other PM2 copy added it at the same moment.
+        if (!/duplicate column/i.test(e.message)) throw e;
+    }
+};
+
 const ensureAppStudio = async () => {
     const { sequelize } = require('../models');
     await ensureEventColumn(sequelize);
     await ensureHomeThemeColumn(sequelize);
+    await ensureStudioOnlyColumn(sequelize);
     const [rows] = await sequelize.query(
         'SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (:names)',
         { replacements: { names: TABLES } },
@@ -85,7 +106,7 @@ const ensureAppStudio = async () => {
     const missing = TABLES.filter((t) => !have.has(t));
     if (!missing.length) return false;
 
-    const assets = fs.readFileSync(ASSETS_SQL, 'utf8').replace(/^--.*$/gm, '').split(/;\s*(?:\r?\n|$)/);
+    const assets = SQL_FILES.flatMap((f) => fs.readFileSync(f, 'utf8').replace(/^--.*$/gm, '').split(/;\s*(?:\r?\n|$)/));
     for (const sql of [SQL, ...assets]) {
         if (sql.trim()) await sequelize.query(sql);
     }

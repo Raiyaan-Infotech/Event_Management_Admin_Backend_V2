@@ -22,6 +22,8 @@ const {
  * properties exist comes from `ctx` (appStudioContext.js → the component definitions).
  * Two fonts: heading and body (`fontFamily`); a design with only fontFamily uses it for both.
  * Unknown property keys are dropped; numbers are kept inside the definition's limits.
+ * In a pasted JSON a setting beside "properties" is moved into it, with a note; what cannot
+ * be used is named with its component id instead of being lost without a word.
  *
  *   checkSchema   → { errors, warnings, design }: every problem, in plain words (Import)
  *   withRoleColors → a design from outside: colours it leaves out become palette colours
@@ -48,6 +50,13 @@ const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const show = (v, n = 40) => (isObj(v) || Array.isArray(v) ? 'an object' : `"${String(v).slice(0, n)}"`);
 const blank = (v) => v === undefined || v === null || v === '';
+
+/** What each level may hold. The last ones of a line are in a published design: known, not read. */
+const DESIGN_KEYS = new Set(['schemaVersion', 'themeId', 'themeName', 'themeVersion', 'category', 'minAppVersion', 'theme', 'screens', 'name', 'sourceHash']);
+const THEME_KEYS = new Set(['primaryColor', 'fontFamily', 'headingFontFamily', 'headingFontId', 'bodyFontId', 'iconSetId', 'paletteId', 'fonts', 'icons', 'palette']);
+const SCREEN_KEYS = new Set(['id', 'name', 'background', 'widgets', 'colors']);
+const WIDGET_KEYS = new Set(['id', 'type', 'parentId', 'visible', 'dataSource', 'visibility', 'action', 'properties', 'colors']);
+const names = (keys) => `${keys.slice(0, 6).map((k) => show(k)).join(', ')}${keys.length > 6 ? ` and ${keys.length - 6} more` : ''}`;
 
 const MAX_LABEL = 24;
 /** 'gallery-2' (the same menu in another event category) → 'gallery'. */
@@ -198,6 +207,30 @@ const checker = (ctx) => {
         return out;
     };
 
+    /** Imported only: keys nothing reads are named, so nobody looks for them in the theme. */
+    const unread = (obj, known, where) => {
+        const extra = Object.keys(obj).filter((k) => !known.has(k));
+        if (extra.length) warnings.add(`${where}: ${names(extra)} ${extra.length > 1 ? 'are' : 'is'} not used; ignored.`);
+    };
+
+    /** Imported only: settings written beside "properties" go into it. */
+    const gather = (w, def, where) => {
+        const inside = isObj(w.properties) ? w.properties : {};
+        const known = new Set(def.properties.map((p) => p.key));
+        const beside = Object.keys(w).filter((k) => !WIDGET_KEYS.has(k));
+        if (!isObj(w.properties) && !blank(w.properties)) fail(`${where}: "properties" must be an object with the settings.`);
+        if (Array.isArray(w.children) || Array.isArray(w.widgets)) {
+            fail(`${where}: components inside a component are not read. List them next to it, each with "parentId": "${w.id}".`);
+        }
+        const twice = beside.filter((k) => known.has(k) && !blank(inside[k]) && JSON.stringify(inside[k]) !== JSON.stringify(w[k]));
+        const moved = beside.filter((k) => known.has(k) && blank(inside[k]) && !blank(w[k]));
+        const lost = beside.filter((k) => !known.has(k) && !['children', 'widgets'].includes(k));
+        if (twice.length) warnings.add(`${where}: ${names(twice)} is written twice, outside and inside "properties". The one inside is used.`);
+        if (moved.length) warnings.add(`${where}: ${names(moved)} ${moved.length > 1 ? 'were' : 'was'} outside "properties"; moved inside.`);
+        if (lost.length) warnings.add(`${where}: ${names(lost)} ${lost.length > 1 ? 'are' : 'is'} not used; ignored. Settings belong inside "properties".`);
+        return { ...inside, ...Object.fromEntries(moved.map((k) => [k, w[k]])) };
+    };
+
     const themeBlock = (raw) => {
         const theme = isObj(raw) ? raw : {};
         const out = {};
@@ -219,7 +252,7 @@ const checker = (ctx) => {
         return out;
     };
 
-    const widget = (w, i, screenName, ids, screenIds) => {
+    const widget = (w, i, screenName, ids, screenIds, imported) => {
         if (!isObj(w) || !ID.test(String(w.id ?? ''))) { fail(`Screen ${screenName}: component #${i + 1} has no valid id.`); return null; }
         const where = `Screen ${screenName} → ${w.id}`;
         if (ids.has(w.id)) { fail(`${where}: two components have this id.`); return null; }
@@ -242,7 +275,7 @@ const checker = (ctx) => {
             dataSource,
             visibility: { stage },
             action: tap,
-            properties: properties(w.properties, def, where, screenIds),
+            properties: properties(imported ? gather(w, def, where) : w.properties, def, where, screenIds),
         };
     };
 
@@ -272,6 +305,10 @@ const checker = (ctx) => {
         if (Number(schema.schemaVersion ?? SCHEMA_VERSION) !== SCHEMA_VERSION) stop('This design was made by a newer App Studio version.');
 
         const theme = themeBlock(schema.theme);
+        if (meta.imported) {
+            unread(schema, DESIGN_KEYS, 'The JSON');
+            if (isObj(schema.theme)) unread(schema.theme, THEME_KEYS, 'Theme');
+        }
         const screens = Array.isArray(schema.screens) ? schema.screens : [];
         if (!screens.length) stop('The design needs at least one screen.');
         if (screens.length > MAX_SCREENS) stop(`A design can have at most ${MAX_SCREENS} screens.`);
@@ -286,11 +323,15 @@ const checker = (ctx) => {
             const name = String(s.name ?? '').trim().slice(0, 120);
             if (!name) fail(`Screen ${s.id}: give the screen a name.`);
             const background = color(s.background ?? (meta.imported && ctx.palette ? 'background' : '#FFFFFF'), `Screen ${name} → background`);
+            if (meta.imported) {
+                if (!Array.isArray(s.widgets)) fail(`Screen ${name || s.id}: it has no "widgets" list with its components.`);
+                unread(s, SCREEN_KEYS, `Screen ${name || s.id}`);
+            }
             const list = Array.isArray(s.widgets) ? s.widgets : [];
             if (list.length > MAX_WIDGETS) stop(`Screen ${name}: at most ${MAX_WIDGETS} components.`);
             const ids = new Set();
             const before = errors.length;
-            const widgets = list.map((w, i) => widget(w, i, name, ids, screenIds)).filter(Boolean);
+            const widgets = list.map((w, i) => widget(w, i, name, ids, screenIds, meta.imported)).filter(Boolean);
             // With a broken component missing, its children would be reported as well: skip.
             if (errors.length === before) nesting(widgets, name);
             if (widgets.filter((w) => w.type === 'top_buttons').length > 1) fail(`Screen ${name}: only one set of floating buttons fits on a screen.`);
@@ -347,11 +388,16 @@ const checkSchema = (raw, meta, ctx) => {
     return { errors: c.errors, warnings: [...c.warnings], design: c.errors.length ? null : design };
 };
 
+/** The 400 for a design with problems: the first in the message, all of them in `errors`. */
+const designProblem = (errors) => {
+    const more = errors.length - 1;
+    return ApiError.badRequest(more ? `${errors[0]} (and ${more} more problem${more > 1 ? 's' : ''})` : errors[0], errors);
+};
+
 const cleanSchema = (raw, meta, ctx) => {
     const { errors, design } = checkSchema(raw, meta, ctx);
-    if (!errors.length) return design;
-    const more = errors.length - 1;
-    throw ApiError.badRequest(more ? `${errors[0]} (and ${more} more problem${more > 1 ? 's' : ''})` : errors[0]);
+    if (errors.length) throw designProblem(errors);
+    return design;
 };
 
 const newer = (a, b) => {
@@ -443,4 +489,4 @@ const buildSnapshot = (design, ctx) => {
     };
 };
 
-module.exports = { SCHEMA_VERSION, checkSchema, withRoleColors, cleanSchema, buildSnapshot };
+module.exports = { SCHEMA_VERSION, checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot };

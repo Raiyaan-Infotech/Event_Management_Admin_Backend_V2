@@ -9,7 +9,7 @@ const {
     getPublicSiteBundle,
 } = require('../controllers/companyPublicSite.controller');
 const websiteClientController = require('../controllers/websiteClient.controller');
-const { authLimiter, codeLimiter, refreshLimiter } = require('../middleware/rateLimit');
+const { authLimiter, codeLimiter, refreshLimiter, contactLimiter } = require('../middleware/rateLimit');
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 
 // ── Company website builder: host-addressed public read model ───────────────
@@ -23,6 +23,8 @@ router.post('/invite-track', inviteTrack.report);
 
 router.get('/site/resolve', resolvePublicSite);
 router.get('/site/bundle', getPublicSiteBundle);
+// The website's contact form. The company comes from the page's own address (Origin header).
+router.post('/contact', contactLimiter, require('../controllers/contactMessage.controller').publicSubmit);
 
 router.post('/vendors/:slug/register-client', registerPublicVendorClient);
 router.post('/vendors/:slug/login-client', loginPublicVendorClient);

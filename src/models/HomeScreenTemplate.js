@@ -26,6 +26,7 @@ module.exports = (sequelize) => {
         // 'multi' = one per event day (multi-day events, up to 7 days).
         screen_type: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'single' },
         description: { type: DataTypes.STRING(300), allowNull: true },
+        // NULL = for every event category (2026-12-23).
         event_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         home_screen_category_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         image_url: { type: DataTypes.STRING(500), allowNull: true },
@@ -41,8 +42,11 @@ module.exports = (sequelize) => {
         is_active: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
         sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
         // Its App Studio design (2026-12-22), made the first time Edit Theme is pressed; one
-        // design per theme. Events do not read it yet: they keep the look coded in the app.
+        // design per theme. Once published, the app draws the events of this theme with it.
         app_studio_theme_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
+        // 1 = made with the short Create Theme form (2026-12-23): its only look is that design,
+        // so it needs no screenshot, and is offered to clients only when the design is published.
+        app_studio_only: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 0 },
         company_id: { type: DataTypes.INTEGER, allowNull: true },
         created_by: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
         updated_by: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },

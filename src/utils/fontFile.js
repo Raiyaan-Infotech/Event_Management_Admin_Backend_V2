@@ -35,44 +35,89 @@ const assertFont = (file, label) => {
     if (!readTables(file.buffer)) throw ApiError.badRequest(`${label}: this is not a working TTF or OTF font file. It may be damaged.`);
 };
 
+// Far above any real icon font; a made-up font could otherwise keep the server busy for minutes.
+const MAX_SUBTABLES = 20;
+const MAX_RANGES = 50000;
+
 /** A function telling whether the font has a glyph for a code point. */
 const glyphLookup = (buf) => {
+    const damaged = () => ApiError.badRequest('The icon font\'s character table could not be read. The file may be damaged.');
     const { cmap } = readTables(buf);
-    const ranges = []; // [start, end, hasGlyph(code)]
+    const tables = []; // { size, start(i), end(i), has(i, code) }, ranges in ascending order
     try {
         const n = buf.readUInt16BE(cmap.offset + 2);
-        for (let i = 0; i < n; i += 1) {
-            const sub = cmap.offset + buf.readUInt32BE(cmap.offset + 4 + i * 8 + 4);
+        if (n > MAX_SUBTABLES) throw damaged();
+        // Several entries may name the same sub-table: each is read once.
+        const offsets = new Set(Array.from({ length: n }, (_, i) => cmap.offset + buf.readUInt32BE(cmap.offset + 8 + i * 8)));
+        let total = 0;
+        for (const sub of offsets) {
             const format = buf.readUInt16BE(sub);
+            let t = null;
             if (format === 12) {
-                const groups = Math.min(buf.readUInt32BE(sub + 12), 100000);
-                for (let g = 0; g < groups; g += 1) {
-                    const at = sub + 16 + g * 12;
-                    const start = buf.readUInt32BE(at);
-                    const first = buf.readUInt32BE(at + 8);
-                    ranges.push([start, buf.readUInt32BE(at + 4), (c) => first + c - start !== 0]);
-                }
+                const at = (i) => sub + 16 + i * 12;
+                t = {
+                    size: buf.readUInt32BE(sub + 12),
+                    start: (i) => buf.readUInt32BE(at(i)),
+                    end: (i) => buf.readUInt32BE(at(i) + 4),
+                    has: (i, c) => buf.readUInt32BE(at(i) + 8) + c - buf.readUInt32BE(at(i)) !== 0,
+                };
             } else if (format === 4) {
-                const seg2 = buf.readUInt16BE(sub + 6);
-                for (let s = 0; s < seg2; s += 2) {
-                    const end = buf.readUInt16BE(sub + 14 + s);
-                    const start = buf.readUInt16BE(sub + 16 + seg2 + s);
-                    const delta = buf.readUInt16BE(sub + 16 + seg2 * 2 + s);
-                    const roAt = sub + 16 + seg2 * 3 + s;
-                    const ro = buf.readUInt16BE(roAt);
-                    ranges.push([start, end, (c) => {
+                const seg2 = buf.readUInt16BE(sub + 6) & ~1;
+                const starts = sub + 16 + seg2;
+                t = {
+                    size: seg2 / 2,
+                    start: (i) => buf.readUInt16BE(starts + i * 2),
+                    end: (i) => buf.readUInt16BE(sub + 14 + i * 2),
+                    has: (i, c) => {
                         if (c === 0xffff) return false;
-                        if (!ro) return ((c + delta) & 0xffff) !== 0;
-                        const at = roAt + ro + (c - start) * 2;
+                        const roAt = starts + seg2 * 2 + i * 2;
+                        const ro = buf.readUInt16BE(roAt);
+                        if (!ro) return ((c + buf.readUInt16BE(starts + seg2 + i * 2)) & 0xffff) !== 0;
+                        const at = roAt + ro + (c - buf.readUInt16BE(starts + i * 2)) * 2;
                         return at + 2 <= buf.length && buf.readUInt16BE(at) !== 0;
-                    }]);
-                }
+                    },
+                };
             }
+            if (!t) continue;
+            total += t.size;
+            if (total > MAX_RANGES) throw damaged();
+            // Ascending, as the format demands: the search below relies on it.
+            for (let i = 0, last = -1; i < t.size; i += 1) {
+                const end = t.end(i);
+                if (end < last || t.start(i) > end) throw damaged();
+                last = end;
+            }
+            if (format === 4 && t.size) buf.readUInt16BE(sub + 14 + t.size * 8); // the last table is there too
+            tables.push(t);
         }
-    } catch {
-        throw ApiError.badRequest('The icon font\'s character table could not be read. The file may be damaged.');
+    } catch (e) {
+        throw e instanceof ApiError ? e : damaged();
     }
-    return (code) => ranges.some(([a, b, has]) => code >= a && code <= b && has(code));
+    return (code) => tables.some((t) => {
+        let low = 0;
+        let high = t.size;
+        while (low < high) { const mid = (low + high) >> 1; if (t.end(mid) < code) low = mid + 1; else high = mid; }
+        return low < t.size && t.start(low) <= code && t.has(low, code);
+    });
 };
 
-module.exports = { assertFont, glyphLookup };
+/** The family name written in the font ("Poppins", not "Poppins Medium"); '' when there is none. */
+const fontFamily = (buf) => {
+    const { name } = readTables(buf);
+    if (!name) return '';
+    const found = {};
+    try {
+        const strings = name.offset + buf.readUInt16BE(name.offset + 4);
+        for (let i = 0; i < buf.readUInt16BE(name.offset + 2); i += 1) {
+            const at = name.offset + 6 + i * 12;
+            const id = buf.readUInt16BE(at + 6);
+            // 16 = the family of all weights, 1 = the family; Windows names (platform 3) are UTF-16.
+            if ((id !== 16 && id !== 1) || buf.readUInt16BE(at) !== 3 || found[id]) continue;
+            const from = strings + buf.readUInt16BE(at + 10);
+            found[id] = Buffer.from(buf.subarray(from, from + (buf.readUInt16BE(at + 8) & ~1))).swap16().toString('utf16le');
+        }
+    } catch { /* a name table that cannot be read: the file name is used */ }
+    return (found[16] || found[1] || '').trim();
+};
+
+module.exports = { assertFont, glyphLookup, fontFamily };

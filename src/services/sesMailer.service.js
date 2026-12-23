@@ -99,7 +99,7 @@ const htmlToText = (html) => String(html || '')
  * Sends one email. `to` may be a string or an array (each address gets the same mail).
  * Returns { messageId }. Throws with SES's reason on failure.
  */
-const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress } = {}) => {
+const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress, attachments } = {}) => {
     if (!isConfigured()) {
         throw new Error(`Amazon SES is not configured on the server (missing ${missingVars().join(', ')}).`);
     }
@@ -121,6 +121,12 @@ const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress } 
                     Html: { Data: String(html || ''), Charset: 'UTF-8' },
                     Text: { Data: text || htmlToText(html), Charset: 'UTF-8' },
                 },
+                // [{ filename, content (Buffer), contentType }]
+                ...(attachments?.length ? {
+                    Attachments: attachments.map((a) => ({
+                        FileName: a.filename, RawContent: a.content, ContentType: a.contentType, ContentDisposition: 'ATTACHMENT',
+                    })),
+                } : {}),
             },
         },
     };

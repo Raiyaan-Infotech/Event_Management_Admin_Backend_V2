@@ -1,6 +1,8 @@
 const { Sequelize, User, HomeScreenTemplate, AppStudioTheme, EventCategory, HomeScreenCategory, Event, WebsiteClient, sequelize } = require('../models');
 const baseService = require('./base.service');
+const appStudioThemes = require('./appStudioTheme.service');
 const ApiError = require('../utils/apiError');
+const logger = require('../utils/logger');
 
 const MODEL_NAME = 'HomeScreenTemplate';
 const MODULE_SLUG = 'home_screen_templates';
@@ -212,18 +214,43 @@ const assertRefs = async (p) => {
     }
 };
 
+/** Its only look is its App Studio design (made with the short Create Theme form). */
+const isStudioOnly = (row) => Number(row?.app_studio_only) === 1;
+
+/** Which of these App Studio designs are published (a Set of ids), in one query. */
+const publishedDesigns = async (ids) => {
+    const wanted = [...new Set(ids.filter(Boolean).map(Number))];
+    if (!wanted.length) return new Set();
+    const rows = await AppStudioTheme.findAll({ where: { id: { [Op.in]: wanted }, version: { [Op.gt]: 0 } }, attributes: ['id'], raw: true });
+    return new Set(rows.map((r) => Number(r.id)));
+};
+
+/**
+ * An App Studio theme is offered to clients, or made a default, only once its design is
+ * PUBLISHED (2026-12-23): the app draws the published design, and without one guests would
+ * get the app's Classic look. Always Single Day. [row] = as it would be saved.
+ */
+const assertStudioDesignReady = async (row) => {
+    if (!isStudioOnly(row)) return;
+    const shown = Number(row.show_to_organizer) === 1;
+    if ((shown || Number(row.is_default) === 1) && !(await publishedDesigns([row.app_studio_theme_id])).size) {
+        throw ApiError.badRequest(`The design of this theme is not published yet. Publish it in App Studio first, then ${shown ? 'show it to organizers' : 'set it as default'}.`);
+    }
+    if (row.screen_type === 'multi') throw ApiError.badRequest('A theme made in App Studio is Single Day. App Studio cannot make Multi Day themes yet.');
+};
+
 /** The required-field check shared by create and update (on the merged row) — the Create Theme form's starred fields. */
-const assertComplete = (row) => {
+const assertComplete = (row, { allCategories = false } = {}) => {
     const missing = [];
     if (!row.theme_code) missing.push('Theme ID');
     if (!row.name) missing.push('Theme Name');
-    if (!row.event_category_id) missing.push('Event Category');
+    if (!row.event_category_id && !allCategories) missing.push('Event Category');
     if ((row.screen_type || 'single') === 'multi') {
         const have = new Set(dayList(row.day_images).map((d) => Number(d.day)));
         const absent = [];
         for (let d = 1; d <= MAX_DAYS; d++) if (!have.has(d)) absent.push(d);
         if (absent.length) missing.push(`Day ${absent.join(', ')} Preview Image${absent.length > 1 ? 's' : ''} (a Multi Day theme needs all ${MAX_DAYS} days)`);
-    } else if (!row.image_url) missing.push('Theme Screenshot');
+    } else if (!row.image_url && !isStudioOnly(row)) missing.push('Theme Screenshot');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
 };
 
@@ -236,7 +263,6 @@ const assertThemeCode = async (code, exceptId = null) => {
     if (taken) throw ApiError.badRequest(`Theme ID ${code} is already used by another theme.`);
 };
 
-/** One default per event category: switching one on switches the others off. */
 /**
  * A category's DEFAULT theme is what new events get — it must stay active
  * (Jamal, 2026-12-11). To retire it, make another theme the default first.
@@ -250,12 +276,39 @@ const assertDefaultStaysActive = (row) => {
     }
 };
 
+/**
+ * One default per event category: switching one on switches the others off. A theme for ALL
+ * categories (no category, 2026-12-23) becomes the default of every category; a category can
+ * get its own default again later, which then wins there.
+ */
 const clearOtherDefaults = async (row) => {
-    if (!row || Number(row.is_default) !== 1 || !row.event_category_id) return;
-    await HomeScreenTemplate.update(
-        { is_default: 0 },
-        { where: { event_category_id: row.event_category_id, id: { [Op.ne]: row.id }, is_default: 1 } },
-    );
+    if (!row || Number(row.is_default) !== 1) return;
+    await HomeScreenTemplate.update({ is_default: 0 }, {
+        where: {
+            id: { [Op.ne]: row.id },
+            is_default: 1,
+            ...(row.event_category_id ? { event_category_id: row.event_category_id } : {}),
+            ...(!row.event_category_id && row.company_id ? { company_id: row.company_id } : {}),
+        },
+    });
+};
+
+/** Themes that suit an event category: its own, and the ones for all categories. */
+const forCategory = (categoryId) => ({ [Op.or]: [categoryId, null] });
+
+/**
+ * The theme a new event of this category gets when none is picked: the category's own default,
+ * else the default for all categories; one that does not suit the event's days is skipped.
+ */
+const defaultThemeId = async (categoryId, start, end) => {
+    const rows = await HomeScreenTemplate.findAll({
+        where: { event_category_id: forCategory(categoryId), is_default: 1, is_active: 1 },
+        attributes: ['id', 'event_category_id', 'screen_type', 'day_images'],
+        raw: true,
+    });
+    return rows
+        .sort((a, b) => Number(!a.event_category_id) - Number(!b.event_category_id))
+        .find((t) => !themeFitError(t, start, end))?.id ?? null;
 };
 
 /** { [templateId]: number of live events using it } in one grouped query. */
@@ -286,7 +339,7 @@ const shape = (row) => {
 const getAll = async (query = {}, companyId = undefined) => {
     const where = {};
     const eventCategoryId = toId(query.event_category_id);
-    if (eventCategoryId) where.event_category_id = eventCategoryId;
+    if (eventCategoryId) where.event_category_id = forCategory(eventCategoryId);
     const styleId = toId(query.home_screen_category_id);
     if (styleId) where.home_screen_category_id = styleId;
     if (query.status === 'active') where.is_active = 1;
@@ -303,8 +356,14 @@ const getAll = async (query = {}, companyId = undefined) => {
         where,
     });
     const data = result.data.map(shape);
-    const counts = await assignedCounts(data.map((r) => r.id));
-    data.forEach((r) => { r.assigned_events = counts[r.id] || 0; });
+    const [counts, published] = await Promise.all([
+        assignedCounts(data.map((r) => r.id)),
+        publishedDesigns(data.map((r) => r.app_studio_theme_id)),
+    ]);
+    data.forEach((r) => {
+        r.assigned_events = counts[r.id] || 0;
+        r.design_published = published.has(Number(r.app_studio_theme_id));
+    });
     return { ...result, data };
 };
 
@@ -314,8 +373,8 @@ const getAll = async (query = {}, companyId = undefined) => {
  * never reused (the uniqueness check is paranoid:false), so the create form
  * must not suggest a deleted theme's code (found on live 2026-12-12: THM-006).
  */
-const nextThemeCode = async () => {
-    const rows = await HomeScreenTemplate.findAll({ attributes: ['theme_code'], paranoid: false, raw: true });
+const nextThemeCode = async (transaction = undefined) => {
+    const rows = await HomeScreenTemplate.findAll({ attributes: ['theme_code'], paranoid: false, raw: true, transaction });
     let max = 0;
     for (const r of rows) {
         const m = /^THM-(\d+)$/.exec(r.theme_code || '');
@@ -358,16 +417,93 @@ const getById = async (id, companyId = undefined) => {
         include: [...INCLUDE, ...AUDIT_INCLUDE],
     });
     const plain = shape(row);
-    const [assigned, organizers] = await Promise.all([
+    const [assigned, organizers, published] = await Promise.all([
         Event.count({ where: { home_screen_template_id: plain.id } }),
         Event.count({ where: { home_screen_template_id: plain.id }, distinct: true, col: 'website_client_id' }),
+        publishedDesigns([plain.app_studio_theme_id]),
     ]);
     plain.assigned_events = assigned;
     plain.organizers = organizers;
+    plain.design_published = published.size > 0;
     return plain;
 };
 
+/** A theme's design row, made from a checked JSON. The theme's name and category win over the JSON's. */
+const saveFirstDesign = async (design, { name, category, companyId, userId }, transaction) => {
+    const row = await AppStudioTheme.create(
+        { name: name.slice(0, 120), event_category_id: category?.id ?? null, company_id: companyId, created_by: userId }, { transaction },
+    );
+    await row.update({
+        draft_schema: { ...design, themeId: row.id, themeName: row.name, themeVersion: 0, category: category?.name ?? null },
+    }, { transaction });
+    return row;
+};
+
+/**
+ * The short Create Theme form (2026-12-23): a name, an event category and the theme JSON make
+ * a Single Day theme with that design, all of it or nothing. The JSON is checked again here,
+ * so a call without a good one makes nothing either. `palette_id`: another colour set. The Theme ID is the next free one; the
+ * theme is active but hidden from organizers. The category row is locked meanwhile, so the
+ * same form sent twice (or by two people) makes one theme and the second gets a message.
+ * People creating in two categories at once can meet on the Theme ID: its unique key
+ * refuses one of them, which then takes the next.
+ */
+const createWithDesign = async (data, userId = null, companyId = undefined) => {
+    const p = pickWritable(data);
+    // Refused, not put right quietly: what is typed in the form is what is saved.
+    if (data.description && String(data.description).trim().length > 250) throw ApiError.badRequest('The description can be at most 250 characters.');
+    if (data.sort_order !== undefined && !/^\d{1,6}$/.test(String(data.sort_order).trim())) throw ApiError.badRequest('Display Order must be a whole number, 0 or more.');
+    if (data.is_active !== undefined && !['0', '1', '2', 'true', 'false'].includes(String(data.is_active))) throw ApiError.badRequest('Theme Status must be Active or Inactive.');
+    await assertStudioDesignReady({ ...p, app_studio_only: 1 });
+    const missing = [];
+    if (!p.name) missing.push('Theme Name');
+    if (!p.event_category_id) missing.push('Event Category');
+    if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
+    const company = companyId ?? null;
+    const checked = await appStudioThemes.firstDesign(data.schema, companyId, data.palette_id);
+
+    const once = () => sequelize.transaction(async (transaction) => {
+        const category = await EventCategory.findByPk(p.event_category_id, { attributes: ['id', 'name'], transaction, lock: transaction.LOCK.UPDATE });
+        if (!category) throw ApiError.badRequest('Selected event category does not exist.');
+        const same = await HomeScreenTemplate.findOne({
+            where: { name: p.name, event_category_id: p.event_category_id, ...(company ? { company_id: company } : {}) },
+            attributes: ['theme_code'],
+            transaction,
+        });
+        if (same) throw ApiError.badRequest(`This category already has a theme named "${p.name}" (${same.theme_code}). Please choose another name.`);
+        const design = await saveFirstDesign(checked, { name: p.name, category, companyId: company, userId }, transaction);
+        return HomeScreenTemplate.create({
+            name: p.name,
+            description: p.description ?? null,
+            event_category_id: p.event_category_id,
+            theme_code: await nextThemeCode(transaction),
+            screen_type: 'single',
+            is_active: p.is_active ?? 1,
+            is_default: 0,
+            show_to_organizer: 0,
+            sort_order: p.sort_order ?? 1,
+            colors: [],
+            app_studio_only: 1,
+            app_studio_theme_id: design.id,
+            company_id: company,
+            created_by: userId,
+        }, { transaction });
+    });
+
+    for (let attempt = 1; ; attempt++) {
+        try {
+            const row = await once();
+            await logger.logActivity(userId, 'create', MODEL_NAME, `Created ${MODEL_NAME}`, { recordId: row.id, companyId });
+            return await getById(row.id, companyId);
+        } catch (e) {
+            const again = e.name === 'SequelizeUniqueConstraintError' || e.original?.code === 'ER_LOCK_DEADLOCK';
+            if (!again || attempt === 5) throw e;
+        }
+    }
+};
+
 const create = async (data, userId = null, companyId = undefined) => {
+    if (toBit(data.app_studio_only, 0) === 1) return createWithDesign(data, userId, companyId);
     const p = pickWritable(data);
     // Colours are optional now (the Create Theme form has none); validated only when sent.
     const sentColors = Array.isArray(data.colors) && data.colors.length > 0;
@@ -417,7 +553,9 @@ const update = async (id, data, userId = null, companyId = undefined) => {
     // A status-only change (toggle / approval activation) skips the full check.
     const onlyStatus = Object.keys(p).every((k) => k === 'is_active');
     if (!onlyStatus) applyType(p, row.toJSON());
-    if (!onlyStatus) assertComplete({ ...shape(row), ...p });
+    // A theme for all categories stays one until a category is picked for it.
+    if (!onlyStatus) assertComplete({ ...shape(row), ...p }, { allCategories: !row.event_category_id });
+    if (!onlyStatus) await assertStudioDesignReady({ ...shape(row), ...p });
     assertDefaultStaysActive({ ...shape(row), ...p });
     await assertRefs(p);
     await baseService.update(HomeScreenTemplate, MODEL_NAME, id, p, userId, companyId);
@@ -435,20 +573,27 @@ const updateStatus = async (id, isActive, userId = null, companyId = undefined) 
 /** Action menu → Set as Default: this theme becomes its category's default (others lose it). */
 const setDefault = async (id, userId = null, companyId = undefined) => {
     const row = await getById(id, companyId);
-    if (!row.event_category_id) throw ApiError.badRequest('Pick an event category for this theme first.');
     if (Number(row.is_active) === 0) throw ApiError.badRequest('Activate this theme before setting it as default.');
+    await assertStudioDesignReady({ ...row, is_default: 1, show_to_organizer: 0 });
     await HomeScreenTemplate.update({ is_default: 1, updated_by: userId }, { where: { id: row.id } });
     await clearOtherDefaults({ ...row, is_default: 1 });
     return getById(id, companyId);
 };
 
 /**
- * Action menu → Edit Theme (2026-12-22): the theme's App Studio design, made on the first
- * open. A new design is an empty, unpublished draft; the builder shows its sample screens
- * until it is saved. The theme row is locked meanwhile, so a double click makes one design.
- * Name and category belong to the theme: the design's copy follows them on every open.
+ * Action menu → Edit Theme (2026-12-22): the theme's App Studio design. A theme from before
+ * App Studio has none: opening it answers null and changes nothing; sent with `schema` (its
+ * theme JSON, 2026-12-23) the design is made and linked. The theme row is locked meanwhile,
+ * so a double click makes one design. Name and category belong to the theme: the design's
+ * copy follows them on every open.
  */
-const openDesign = async (id, userId = null, companyId = undefined) => sequelize.transaction(async (transaction) => {
+const openDesign = async (id, { schema, palette_id } = {}, userId = null, companyId = undefined) => {
+    // Checked before the lock, so nobody waits for it.
+    const checked = schema === undefined ? null : await appStudioThemes.firstDesign(schema, companyId, palette_id);
+    return sequelize.transaction((transaction) => designOf(id, checked, userId, companyId, transaction));
+};
+
+const designOf = async (id, checked, userId, companyId, transaction) => {
     const n = Number(id);
     const row = Number.isInteger(n) && n > 0
         ? await HomeScreenTemplate.findByPk(n, { transaction, lock: transaction.LOCK.UPDATE })
@@ -464,18 +609,21 @@ const openDesign = async (id, userId = null, companyId = undefined) => sequelize
         ? await AppStudioTheme.findByPk(row.app_studio_theme_id, { transaction })
         : null;
     if (design) {
+        if (checked) throw ApiError.conflict('This theme already has a design. Open it with Edit Theme.');
         if (design.name !== own.name || design.event_category_id !== own.event_category_id) {
             await design.update({ ...own, updated_by: userId }, { transaction });
         }
         return { app_studio_theme_id: design.id, created: false };
     }
     // None yet, or it was deleted in App Studio.
-    const made = await AppStudioTheme.create(
-        { ...own, company_id: row.company_id ?? companyId ?? null, created_by: userId }, { transaction },
-    );
+    if (!checked) return { app_studio_theme_id: null, created: false };
+    const category = row.event_category_id
+        ? await EventCategory.findByPk(row.event_category_id, { attributes: ['id', 'name'], transaction })
+        : null;
+    const made = await saveFirstDesign(checked, { name: row.name, category, companyId: row.company_id ?? companyId ?? null, userId }, transaction);
     await row.update({ app_studio_theme_id: made.id }, { transaction, silent: true });
     return { app_studio_theme_id: made.id, created: true };
-});
+};
 
 const EVENT_STATUS_LABEL = { live: 'Active', upcoming: 'Upcoming', past: 'Completed', draft: 'Draft', cancelled: 'Cancelled' };
 
@@ -547,7 +695,7 @@ const listForClient = async ({ eventCategoryId } = {}) => {
     // Hidden themes ("Show in Organizer Theme Selection" off) are not offered.
     const where = { is_active: 1, show_to_organizer: 1 };
     const categoryId = toId(eventCategoryId);
-    if (categoryId) where.event_category_id = categoryId;
+    if (categoryId) where.event_category_id = forCategory(categoryId);
 
     const rows = await HomeScreenTemplate.findAll({
         where,
@@ -644,11 +792,15 @@ const toDayOrder = (raw, days) => {
 /** A theme still used by events, or its category's default, cannot be deleted. */
 const assertNotInUse = async (id) => {
     // The category's default theme cannot be deleted (Jamal, 2026-12-12).
-    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'is_default'] });
+    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'is_default', 'app_studio_only', 'app_studio_theme_id'] });
     if (theme && Number(theme.is_default) === 1) {
         throw ApiError.badRequest('The default theme cannot be deleted. Set another theme as default for this category first.');
     }
-    const n = await Event.count({ where: { home_screen_template_id: id } });
+    // An App Studio theme takes its design with it: not while an event is drawn with that design.
+    const design = isStudioOnly(theme) ? theme.app_studio_theme_id : null;
+    const n = await Event.count({
+        where: { [Op.or]: [{ home_screen_template_id: id }, ...(design ? [{ app_studio_theme_id: design }] : [])] },
+    });
     if (n > 0) {
         throw ApiError.badRequest(
             `This theme is used by ${n} event${n === 1 ? '' : 's'}. Move ${n === 1 ? 'it' : 'them'} to another theme, or deactivate this theme instead.`,
@@ -658,7 +810,11 @@ const assertNotInUse = async (id) => {
 
 const deleteById = async (id, userId = null, companyId = undefined) => {
     await assertNotInUse(id);
-    return baseService.remove(HomeScreenTemplate, MODEL_NAME, id, userId, companyId);
+    const theme = await HomeScreenTemplate.findByPk(id, { attributes: ['id', 'app_studio_only', 'app_studio_theme_id'] });
+    const removed = await baseService.remove(HomeScreenTemplate, MODEL_NAME, id, userId, companyId);
+    // Made together, deleted together (both rows are kept with deleted_at).
+    if (isStudioOnly(theme) && theme.app_studio_theme_id) await AppStudioTheme.destroy({ where: { id: theme.app_studio_theme_id } });
+    return removed;
 };
 
 module.exports = {
@@ -675,6 +831,7 @@ module.exports = {
     openDesign,
     assignedEvents,
     listForClient,
+    defaultThemeId,
     eventDays,
     dayOrderFor,
     toDayOrder,

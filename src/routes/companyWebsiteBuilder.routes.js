@@ -22,7 +22,6 @@ const { revalidatePublicSiteAfterWrite } = require('../utils/publicSiteRevalidat
  */
 const PRIVILEGED_ROLES = new Set(['developer', 'super_admin']);
 const PRIVATE_GETS = [
-  /^\/contact-messages(\/|$)/,
   /^\/content-translations\/auto-translate(\/|$)/,
 ];
 
@@ -282,10 +281,7 @@ router.post('/contact-categories', controller.createContactCategory);
 router.put('/contact-categories/:id', controller.updateContactCategory);
 router.delete('/contact-categories/:id', controller.deleteContactCategory);
 
-router.get('/contact-messages', controller.listContactMessages);
-router.post('/contact-messages', controller.createContactMessage);
-router.put('/contact-messages/:id', controller.updateContactMessage);
-router.delete('/contact-messages/:id', controller.deleteContactMessage);
+// Contact form messages: /api/v1/contact-messages (contactMessage.routes.js), which checks contact.* permissions.
 
 router.get('/testimonials', controller.listTestimonials);
 router.post('/testimonials', controller.createTestimonial);

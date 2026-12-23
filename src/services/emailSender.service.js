@@ -230,14 +230,14 @@ const sendEmail = async (templateSlug, options = {}) => {
 
 const sendDirect = async (options = {}) => {
   try {
-    const { to, subject, body, configId, companyId = undefined, fromName, replyTo, fromAddress } = options;
+    const { to, subject, body, configId, companyId = undefined, fromName, replyTo, fromAddress, attachments } = options;
 
     if (!to || !subject || !body) {
       throw ApiError.badRequest("to, subject, and body are required");
     }
 
     if (useSes(configId)) {
-      const r = await sesMailer.send({ to, subject, html: body, fromName, replyTo, fromAddress });
+      const r = await sesMailer.send({ to, subject, html: body, fromName, replyTo, fromAddress, attachments });
       return { success: true, messageId: r.messageId, provider: "ses" };
     }
 
@@ -261,6 +261,9 @@ const sendDirect = async (options = {}) => {
       to: Array.isArray(to) ? to.join(", ") : to,
       subject,
       html: body,
+      ...(replyTo ? { replyTo } : {}),
+      // [{ filename, content (Buffer), contentType }]
+      ...(attachments?.length ? { attachments } : {}),
     };
 
     const result = await transporter.sendMail(mailOptions);

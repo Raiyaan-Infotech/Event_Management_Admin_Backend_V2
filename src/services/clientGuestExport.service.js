@@ -136,4 +136,4 @@ const sampleCsv = async (clientId) => {
     };
 };
 
-module.exports = { exportGuests, sampleCsv, COLUMNS };
+module.exports = { exportGuests, sampleCsv, COLUMNS, toCsv };

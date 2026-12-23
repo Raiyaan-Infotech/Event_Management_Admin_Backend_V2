@@ -168,6 +168,8 @@ app.use('/api/v1/app-studio-fonts', require('./routes/appStudioAssets.routes').f
 app.use('/api/v1/app-studio-icon-sets', require('./routes/appStudioAssets.routes').iconSets);
 app.use('/api/v1/app-studio-palettes', require('./routes/appStudioAssets.routes').palettes);
 app.use('/api/v1/app-studio-components', require('./routes/appStudioAssets.routes').components);
+// …and the project library ZIP that fills it (2026-12-23).
+app.use('/api/v1/app-studio-library', require('./routes/appStudioLibrary.routes'));
 app.use('/api/v1/home-screen-categories', require('./routes/homeScreenCategory.routes'));
 // Ornament images placed inside a template — corners, dividers, tops.
 app.use('/api/v1/decorations', require('./routes/decoration.routes'));
@@ -181,6 +183,9 @@ app.use('/api/v1/plan-badges', require('./routes/planBadge.routes'));
 app.use('/api/v1/website-clients', require('./routes/websiteClient.routes'));
 // Client portal — requires a signed-in website client (see websiteClientAuth).
 app.use('/api/v1/client', require('./routes/clientPortal.routes'));
+// Public website contact form: messages + follow-up calendar (2026-12-23).
+app.use('/api/v1/contact-messages', require('./routes/contactMessage.routes').messages);
+app.use('/api/v1/contact-follow-ups', require('./routes/contactMessage.routes').followUps);
 app.use('/api/v1/timezones', require('./routes/timezone.routes'));
 app.use('/api/v1/public',    require('./routes/public.routes'));
 app.use('/api/v1/website-builder', require('./routes/companyWebsiteBuilder.routes'));

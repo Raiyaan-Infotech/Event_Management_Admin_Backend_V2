@@ -1,13 +1,16 @@
+const { Op } = require('sequelize');
 const {
-    AppStudioTheme, HomeScreenTemplate, EventCategory, AppStudioFont, AppStudioIconSet, AppStudioPalette,
+    sequelize, AppStudioTheme, HomeScreenTemplate, Event, EventCategory, AppStudioFont, AppStudioIconSet, AppStudioPalette,
 } = require('../models');
 const crud = require('./crud.service');
 const ApiError = require('../utils/apiError');
-const { checkSchema, withRoleColors, cleanSchema, buildSnapshot } = require('./appStudioSchema');
+const { checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot } = require('./appStudioSchema');
 const {
-    parse, toId, resolvePalette, listComponents, loadContext, designHash,
+    parse, toId, resolvePalette, listComponents, libraryLook, withLibraryLook, LOOK_IDS, loadContext, designHash,
 } = require('./appStudioContext');
+const { readDesign } = require('./appStudioJson');
 const catalog = require('./appStudioCatalog');
+const media = require('./media.service');
 
 /**
  * App Studio themes (admin → App Studio, 2026-12-18). The list / create / rename /
@@ -18,10 +21,13 @@ const catalog = require('./appStudioCatalog');
  *                                  draft changed since the builder loaded it
  *   publish(id)                    Publish: the draft, plus the real values of every library
  *                                  id and palette role, becomes the published design
- *   validate(schema)               every problem of a design in plain words (Import JSON)
+ *   savePicture(id, version, file) the picture of that published version, made by the admin
+ *                                  portal: the preview picture of the design's home theme
+ *   validate(json)                 every problem of a pasted design in plain words (Create
+ *                                  Theme, Import JSON); a new theme also needs a look
  *   getCatalog / getFormat         the library for the builder / the format for other tools
  *
- * Only stored for now; the mobile app reads `published_schema` later (Jamal, 2026-12-18).
+ * The mobile app draws `published_schema` for the events whose home theme has this design.
  */
 
 const INCLUDE = [{ model: EventCategory, as: 'eventCategory', attributes: ['id', 'name', 'icon'], required: false }];
@@ -50,13 +56,24 @@ const libraryChanged = async (published, companyId) => {
     return rows.some((r, i) => r && r.version !== checks[i][1].version);
 };
 
+/** The home theme a design belongs to, and how many events are drawn with it (by that theme, or set on the event). */
+const usage = async (id) => {
+    const homeTheme = await HomeScreenTemplate.findOne({
+        where: { app_studio_theme_id: id }, attributes: ['id', 'theme_code', 'app_studio_only', 'show_to_organizer', 'is_default'], raw: true,
+    });
+    const eventCount = await Event.count({
+        where: { [Op.or]: [{ app_studio_theme_id: id }, ...(homeTheme ? [{ home_screen_template_id: homeTheme.id }] : [])] },
+    });
+    return { homeTheme, eventCount };
+};
+
 const presentDesign = async (row, companyId) => {
     const plain = row.toJSON();
     const draft = parse(plain.draft_schema);
     const published = parse(plain.published_schema);
-    const [changed, homeTheme] = await Promise.all([
+    const [changed, { homeTheme, eventCount }] = await Promise.all([
         libraryChanged(published, companyOf(row, companyId)),
-        HomeScreenTemplate.findOne({ where: { app_studio_theme_id: plain.id }, attributes: ['id', 'theme_code'], raw: true }),
+        usage(plain.id),
     ]);
     return {
         id: plain.id,
@@ -74,11 +91,23 @@ const presentDesign = async (row, companyId) => {
             ? designHash(draft) !== published.sourceHash
             : JSON.stringify(draft) !== JSON.stringify(published)),
         library_changed: changed,
+        // Events drawn with this design in the app: what an update changes for guests.
+        event_count: eventCount,
         // The Home Screen Theme this is the design of; its name and category are edited there.
         home_theme: homeTheme,
         updated_at: plain.updated_at,
     };
 };
+
+/** A new theme takes its look from the project library, or names all four parts itself. */
+const NO_LIBRARY = 'No project library is uploaded yet. Upload it in App Studio → Project library first. Only a JSON that names its own headingFontId, bodyFontId, iconSetId and paletteId works without it.';
+
+/** Pictures savePicture stored: replaced by the next one, so the old file can go. */
+const pictureName = (id, version, ext) => `app-studio-design-${id}-v${version}.${ext}`;
+const OWN_PICTURE = /^app-studio-design-\d+-v\d+\.(webp|jpg|png)$/;
+const PICTURE_TYPES = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
+
+const blank = (v) => v === undefined || v === null || v === '';
 
 const metaFor = (row, version) => ({
     id: row.id,
@@ -87,7 +116,7 @@ const metaFor = (row, version) => ({
     category: row.eventCategory ? row.eventCategory.name : null,
 });
 
-module.exports = crud.build({
+const service = crud.build({
     Model: AppStudioTheme,
     modelName: 'AppStudioTheme',
     moduleSlug: 'home_screen_templates',
@@ -124,6 +153,14 @@ module.exports = crud.build({
             }
         }
         if (payload.is_active !== undefined) payload.is_active = Number(payload.is_active) === 0 ? 0 : 1;
+    },
+    // Guests would lose the look of their event, or clients would be offered a theme without one.
+    beforeDelete: async (id) => {
+        const { homeTheme, eventCount } = await usage(id);
+        if (eventCount) throw ApiError.badRequest(`This design is used by ${eventCount} event${eventCount === 1 ? '' : 's'}. Move ${eventCount === 1 ? 'it' : 'them'} to another theme first.`);
+        if (homeTheme && (Number(homeTheme.show_to_organizer) === 1 || Number(homeTheme.is_default) === 1) && Number(homeTheme.app_studio_only) === 1) {
+            throw ApiError.badRequest(`This is the design of ${homeTheme.theme_code}, which is offered to clients. Hide that theme or delete it in Home Screen Themes first.`);
+        }
     },
     extend: () => ({
         getDesign: async (id, companyId) => presentDesign(await loadWithSchema(id, companyId), companyId),
@@ -164,24 +201,86 @@ module.exports = crud.build({
             return presentDesign(await loadWithSchema(row.id, companyId), companyId);
         },
 
-        validate: async (schema, companyId) => {
+        /**
+         * The home theme's preview picture, sent right after each publish. Only for the version
+         * that is live now: a slow one never replaces the picture of a newer publish.
+         */
+        savePicture: async (id, version, file, userId = null, companyId = undefined) => {
+            const ext = PICTURE_TYPES[file?.mimetype];
+            if (!ext) throw ApiError.badRequest('Send the picture as a WebP, JPG or PNG file.');
+            const design = toId(id);
+            const company = companyId || 1;
+            const themeFor = async (options = {}) => {
+                const row = design && await AppStudioTheme.findByPk(design, { attributes: ['id', 'version', 'company_id'], ...options });
+                if (!row || companyOf(row, companyId) !== company) throw ApiError.notFound(NOT_FOUND);
+                if (!row.version || Number(row.version) !== Number(version)) throw ApiError.conflict('This design was published again. Its newer picture is used.');
+                const theme = await HomeScreenTemplate.findOne({
+                    where: { app_studio_theme_id: design }, attributes: ['id', 'screen_type', 'image_url', 'image_name'], ...options,
+                });
+                if (!theme || theme.screen_type === 'multi') throw ApiError.badRequest('This design has no Single Day theme to show its picture on.');
+                return theme;
+            };
+            await themeFor(); // before anything is stored
+
+            const name = pictureName(design, Number(version), ext);
+            const stored = await media.upload({ ...file, originalname: name }, { folder: 'home-screen-themes' }, company);
+            let old;
+            try {
+                old = await sequelize.transaction(async (transaction) => {
+                    const theme = await themeFor({ transaction, lock: transaction.LOCK.UPDATE });
+                    const before = { url: theme.image_url, name: theme.image_name };
+                    await theme.update({ image_url: stored.url, image_name: name, image_size: stored.size ?? file.size, updated_by: userId }, { transaction });
+                    return before;
+                });
+            } catch (e) {
+                await media.deleteByUrl(stored.url, company);
+                throw e;
+            }
+            // A picture somebody uploaded is never deleted. The new one is saved: a failure here changes nothing.
+            if (OWN_PICTURE.test(old.name || '') && old.url !== stored.url) await media.deleteByUrl(old.url, company);
+            return { image_url: stored.url };
+        },
+
+        /**
+         * A pasted design (text or object). One that does not name its fonts, icons or colours
+         * gets the project library's. `forNew`: it will be a theme's first design. `paletteId`:
+         * the colour set chosen in the form, which wins over the JSON's.
+         */
+        validate: async (raw, companyId, { forNew = false, paletteId } = {}) => {
+            const read = readDesign(raw);
+            if (read.error) return { valid: false, errors: [read.error], warnings: [], design: null };
+            const look = await libraryLook(companyId || 1);
+            const own = read.design.theme ?? {};
+            const schema = typeof own === 'object' && !Array.isArray(own) ? { ...read.design, theme: { ...withLibraryLook(own, look), ...(blank(paletteId) ? {} : { paletteId }) } } : read.design;
+            if (forNew && !look && LOOK_IDS.some((k) => !toId(schema.theme?.[k]))) {
+                return { valid: false, errors: [NO_LIBRARY], warnings: [], design: null };
+            }
             const ctx = await loadContext(schema, companyId || 1);
             const { errors, warnings, design } = checkSchema(schema, { imported: true }, ctx);
             return { valid: !errors.length, errors, warnings, design: withRoleColors(design, ctx) };
+        },
+
+        /** The first design of a theme, for saving with it: checked again here, or a 400 with every problem. */
+        firstDesign: async (raw, companyId, paletteId) => {
+            const { errors, design } = await service.validate(raw, companyId, { forNew: true, paletteId });
+            if (errors.length) throw designProblem(errors);
+            return design;
         },
 
         /** Everything the builder offers, in one answer. */
         getCatalog: async (companyId) => {
             const where = { company_id: companyId || 1 };
             const order = [['name', 'ASC']];
-            const [components, fonts, iconSets, palettes] = await Promise.all([
+            const [components, library, fonts, iconSets, palettes] = await Promise.all([
                 listComponents(where.company_id),
+                libraryLook(where.company_id),
                 AppStudioFont.findAll({ where, order, attributes: ['id', 'name', 'files', 'version', 'is_active'] }),
                 AppStudioIconSet.findAll({ where, order, attributes: ['id', 'name', 'icon_count', 'version', 'is_active'] }),
                 AppStudioPalette.findAll({ where, order, attributes: ['id', 'name', 'light', 'dark', 'version', 'is_active'] }),
             ]);
             return {
                 components,
+                library,
                 fonts: fonts.map((f) => ({ ...f.toJSON(), files: undefined, weights: Object.keys(parse(f.files)) })),
                 iconSets,
                 palettes: palettes.map((p) => resolvePalette({ ...p.toJSON(), light: parse(p.light), dark: parse(p.dark) })),
@@ -195,7 +294,8 @@ module.exports = crud.build({
 
         /** The JSON format in words and lists, for a tool (or a person) that writes designs. */
         getFormat: async (query, companyId) => {
-            const theme = { headingFontId: toId(query.heading_font_id), bodyFontId: toId(query.body_font_id), iconSetId: toId(query.icon_set_id), paletteId: toId(query.palette_id) };
+            const asked = { headingFontId: toId(query.heading_font_id), bodyFontId: toId(query.body_font_id), iconSetId: toId(query.icon_set_id), paletteId: toId(query.palette_id) };
+            const theme = withLibraryLook(Object.fromEntries(Object.entries(asked).filter(([, id]) => id)), await libraryLook(companyId || 1));
             const ctx = await loadContext({ theme }, companyId || 1);
             for (const [key, asset] of [['headingFontId', ctx.fonts.heading], ['bodyFontId', ctx.fonts.body], ['iconSetId', ctx.iconSet], ['paletteId', ctx.palette]]) if (!asset) delete theme[key];
             const components = [...ctx.components.values()].filter((c) => c.is_active);
@@ -277,3 +377,5 @@ module.exports = crud.build({
         },
     }),
 });
+
+module.exports = service;

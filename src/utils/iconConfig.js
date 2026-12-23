@@ -9,6 +9,9 @@ const ApiError = require('./apiError');
 const MAX_ICONS = 3000;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
 
+/** A name; an object or a list is none. */
+const text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+
 /** { format, glyphs: { name: codepoint } }; throws a readable 400. */
 const parseIconConfig = (buffer) => {
     let json;
@@ -23,7 +26,7 @@ const parseIconConfig = (buffer) => {
     } else if (Array.isArray(json?.icons)) {
         format = 'icomoon';
         // "home, house": the first name is the icon's, the others are its aliases.
-        list = json.icons.map((i) => [String(i?.properties?.name ?? '').split(',')[0], i?.properties?.code]);
+        list = json.icons.map((i) => [text(i?.properties?.name).split(',')[0], i?.properties?.code]);
     } else {
         throw ApiError.badRequest('Icon config: use the config.json from Fontello / FlutterIcon, or the selection.json from IcoMoon.');
     }
@@ -32,7 +35,7 @@ const parseIconConfig = (buffer) => {
 
     const glyphs = new Map();
     for (const [rawName, rawCode] of list) {
-        const name = String(rawName ?? '').trim();
+        const name = text(rawName).trim();
         if (!NAME.test(name)) throw ApiError.badRequest(`Icon config: "${name.slice(0, 40)}" is not a usable icon name (letters, digits, - and _).`);
         if (!Number.isInteger(rawCode) || rawCode < 1 || rawCode > 0x10ffff) throw ApiError.badRequest(`Icon config: "${name}" has no valid character code.`);
         if (glyphs.has(name)) throw ApiError.badRequest(`Icon config: two icons are named "${name}". Rename one and export again.`);

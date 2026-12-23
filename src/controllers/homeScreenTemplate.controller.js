@@ -54,7 +54,7 @@ const setDefault = asyncHandler(async (req, res) => {
 });
 
 const openDesign = asyncHandler(async (req, res) => {
-    const result = await service.openDesign(req.params.id, req.user.id, req.companyId);
+    const result = await service.openDesign(req.params.id, { schema: req.body?.schema, palette_id: req.body?.palette_id }, req.user.id, req.companyId);
     if (result.created) logger.logRequest(req, `Created App Studio design ${result.app_studio_theme_id} for home screen theme ${req.params.id}`);
     return ApiResponse.success(res, result);
 });
