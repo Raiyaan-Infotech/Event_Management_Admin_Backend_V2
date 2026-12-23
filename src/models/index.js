@@ -202,6 +202,7 @@ db.EventContactChatMessage = require('./EventContactChatMessage')(sequelize, Seq
 db.EventContactInquiry = require('./EventContactInquiry')(sequelize, Sequelize);
 // Contact person sign-in code (2026-10-26) - not an account.
 db.ContactPersonLogin = require('./ContactPersonLogin')(sequelize, Sequelize);
+db.ClientEmailLoginCode = require('./ClientEmailLoginCode')(sequelize, Sequelize);
 db.ClientQrContact = require('./ClientQrContact')(sequelize, Sequelize);
 db.EventParticipant = require('./EventParticipant')(sequelize, Sequelize);
 // The client's phone book (§581). Participants are EventParticipant.

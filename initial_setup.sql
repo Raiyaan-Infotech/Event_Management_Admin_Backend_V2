@@ -10469,6 +10469,20 @@ CREATE TABLE IF NOT EXISTS `rate_limit_hits` (
   KEY `idx_rate_limit_reset` (`reset_at_ms`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Shared rate-limit counters (express-rate-limit)';
 
+-- Pending email login codes of the mobile app (2026-12-23, src/database/ensureEmailLogin.js).
+CREATE TABLE IF NOT EXISTS `client_email_login_codes` (
+  `website_client_id` int unsigned NOT NULL,
+  `email` varchar(255) NOT NULL COMMENT 'Address the code went to; void once the account email changes',
+  `code_hash` varchar(100) DEFAULT NULL COMMENT 'bcrypt; NULL = no live code',
+  `expires_at` datetime DEFAULT NULL,
+  `attempts` tinyint unsigned NOT NULL DEFAULT 0,
+  `last_sent_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`website_client_id`),
+  CONSTRAINT `fk_email_login_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending email login codes (mobile app)';
+
 -- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
 -- A fresh database has nothing to reset, so the marker is written here too.
 CREATE TABLE IF NOT EXISTS `data_migrations` (

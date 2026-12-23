@@ -451,6 +451,22 @@ const verifyLoginOtp = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, payload, 'Login successful');
 });
 
+/** Email twin of requestLoginOtp: a code to the account's email. */
+const requestEmailLogin = asyncHandler(async (req, res) => {
+    const result = await require('../services/clientEmailLogin.service').requestCode(req.body, vendorOf(req));
+    logger.logRequest(req, 'Email login code requested');
+    return ApiResponse.success(res, result, 'Verification code sent.');
+});
+
+/** Email twin of verifyLoginOtp: the same session payload. */
+const verifyEmailLogin = asyncHandler(async (req, res) => {
+    const client = await require('../services/clientEmailLogin.service').verifyCode(req.body, vendorOf(req));
+    const payload = await sessionPayload(client, req);
+    setWebsiteClientCookies(res, payload.access_token, payload.refresh_token);
+    logger.logRequest(req, `Email code login: client ${client.id}`);
+    return ApiResponse.success(res, payload, 'Login successful');
+});
+
 /**
  * Trades a refresh token for a fresh pair.
  *
@@ -576,6 +592,8 @@ module.exports = {
     logout,
     requestLoginOtp,
     verifyLoginOtp,
+    requestEmailLogin,
+    verifyEmailLogin,
     refreshSession,
     oauthStart,
     oauthCallback,

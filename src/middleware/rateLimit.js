@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { MySqlRateLimitStore } = require('./rateLimitStore');
 
@@ -93,4 +94,21 @@ const contactLimiter = rateLimit({
     handler: handler('You have sent several messages. Please wait a few minutes and try again.'),
 });
 
-module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter };
+/**
+ * Login codes sent to ONE email address, whoever asks: keeps an inbox from being flooded and
+ * caps the total guesses at a code (5 codes x 5 tries an hour). Only codes really sent count.
+ * Keyed by a hash because an address can be longer than the key column.
+ */
+const emailCodeLimiter = rateLimit({
+    store: new MySqlRateLimitStore('email-code'),
+    passOnStoreError: true,
+    windowMs: 60 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipFailedRequests: true,
+    keyGenerator: (req) => crypto.createHash('sha256').update(String(req.body?.email ?? '').trim().toLowerCase()).digest('hex'),
+    handler: handler('Too many codes were sent to this email. Please try again in an hour, or sign in with your mobile number.'),
+});
+
+module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter };

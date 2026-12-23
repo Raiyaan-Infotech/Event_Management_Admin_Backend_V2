@@ -9,7 +9,7 @@ const {
     getPublicSiteBundle,
 } = require('../controllers/companyPublicSite.controller');
 const websiteClientController = require('../controllers/websiteClient.controller');
-const { authLimiter, codeLimiter, refreshLimiter, contactLimiter } = require('../middleware/rateLimit');
+const { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter } = require('../middleware/rateLimit');
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 
 // ── Company website builder: host-addressed public read model ───────────────
@@ -60,6 +60,9 @@ router.post('/website-clients/password/reset', codeLimiter, websiteClientControl
 // rate limit can compensate for.)
 router.post('/website-clients/login/otp/request', authLimiter, websiteClientController.requestLoginOtp);
 router.post('/website-clients/login/otp/verify', codeLimiter, websiteClientController.verifyLoginOtp);
+// The same sign-in with the account's email instead. Its code is always really checked.
+router.post('/website-clients/login/email/request', authLimiter, emailCodeLimiter, websiteClientController.requestEmailLogin);
+router.post('/website-clients/login/email/verify', codeLimiter, websiteClientController.verifyEmailLogin);
 // Bearer callers refresh explicitly; cookie callers are refreshed in the middleware.
 router.post('/website-clients/token/refresh', refreshLimiter, websiteClientController.refreshSession);
 
