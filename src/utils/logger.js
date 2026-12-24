@@ -2,6 +2,8 @@ const winston = require('winston');
 const DailyRotateFile = require('winston-daily-rotate-file');
 const path = require('path');
 const { logActivity: dbLogActivity } = require('../middleware/activityLogger');
+const { isProductionLike } = require('./env');
+const { urlForLog } = require('./logPrivacy');
 
 // Define log format
 const logFormat = winston.format.combine(
@@ -58,7 +60,7 @@ const errorRotateTransport = new DailyRotateFile({
 
 // Create logger instance
 const logger = winston.createLogger({
-  level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+  level: isProductionLike() ? 'info' : 'debug',
   format: logFormat,
   defaultMeta: { service: 'admin-dashboard-api' },
   transports: [
@@ -93,14 +95,14 @@ const logger = winston.createLogger({
 // like every PaaS, captures stdout, so this is how errors actually reach you.
 // Production gets the plain format; the colourised one is for a real terminal.
 logger.add(new winston.transports.Console({
-  format: process.env.NODE_ENV === 'production' ? undefined : consoleFormat,
+  format: isProductionLike() ? undefined : consoleFormat,
 }));
 
 // Helper methods for structured logging
 logger.logRequest = (req, message = 'Request received') => {
   logger.info(message, {
     method: req.method,
-    url: req.originalUrl,
+    url: urlForLog(req.originalUrl),
     ip: req.ip,
     userId: req.user?.id || null,
   });
@@ -110,7 +112,7 @@ logger.logResponse = (req, statusCode, message = 'Response sent') => {
   const level = statusCode >= 400 ? 'warn' : 'info';
   logger[level](message, {
     method: req.method,
-    url: req.originalUrl,
+    url: urlForLog(req.originalUrl),
     statusCode,
     userId: req.user?.id || null,
   });
@@ -123,7 +125,7 @@ logger.logError = (error, req = null) => {
   };
   if (req) {
     meta.method = req.method;
-    meta.url = req.originalUrl;
+    meta.url = urlForLog(req.originalUrl);
     meta.ip = req.ip;
     meta.userId = req.user?.id || null;
   }

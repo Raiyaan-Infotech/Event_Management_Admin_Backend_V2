@@ -5,6 +5,7 @@ const ApiError = require('../utils/apiError');
 const eventQr = require('../utils/eventQr');
 const personQr = require('../utils/personQr');
 const organizer = require('./eventOrganizer.service');
+const { splitFull } = require('../utils/phone');
 
 /**
  * SCAN QR + MY FAVOURITES (Jamal, 2026-10-28).
@@ -57,11 +58,11 @@ const accountEventIds = async (clientId) => {
 
 /** Ids of the events a CONTACT PERSON is the contact of. */
 const contactEventIds = async (mobile, vendorId) =>
-    new Set((await organizer.eventsForNumber(organizer.nationalOf(mobile), vendorId)).map((e) => e.id));
+    new Set((await organizer.eventsForNumber(mobile, vendorId)).map((e) => e.id));
 
 /** The caller's events — an account, or a signed-in contact person. */
 const callerEventIds = (req) => (req.contactPerson
-    ? contactEventIds(req.contactPerson.mobile, req.contactPerson.vendorId)
+    ? contactEventIds(req.contactPerson.full, req.contactPerson.vendorId)
     : accountEventIds(req.websiteClient.id));
 
 /** The event both share — [preferred] (the app's current event) when both
@@ -123,7 +124,7 @@ const resolveAccount = async (req, code, preferred) => {
 const resolveContactPerson = async (req, code, preferred) => {
     const cp = await ContactPersonLogin.findOne({ where: { qr_code: code }, attributes: ['id', 'vendor_id', 'mobile'] });
     if (!cp) throw ApiError.badRequest('This QR code is not valid.');
-    if (req.contactPerson && organizer.nationalOf(req.contactPerson.mobile) === cp.mobile) {
+    if (req.contactPerson && organizer.loginKeyOf(req.contactPerson.full) === cp.mobile) {
         throw ApiError.badRequest('This is your own QR code.');
     }
     const event = await sharedEvent(await callerEventIds(req), await contactEventIds(cp.mobile, cp.vendor_id), preferred);
@@ -133,8 +134,8 @@ const resolveContactPerson = async (req, code, preferred) => {
         role: 'contact_person',
         name: String(event.organizer || '').trim() || 'Contact Person',
         photo: event.organizer_image || null,
-        dial_code: organizer.dialOf(event.contact_phone),
-        mobile: cp.mobile,
+        dial_code: cp.mobile.startsWith('+') ? splitFull(cp.mobile).dialCode : '+91',
+        mobile: cp.mobile.startsWith('+') ? splitFull(cp.mobile).national : cp.mobile,
         email: event.contact_email || null,
         relation: 'Contact Person',
         event,
@@ -148,7 +149,7 @@ const resolveContactPerson = async (req, code, preferred) => {
  */
 const ownerOf = async (req) => {
     if (req.contactPerson) {
-        const mobile = organizer.nationalOf(req.contactPerson.mobile);
+        const mobile = organizer.loginKeyOf(req.contactPerson.full);
         const [cp] = await ContactPersonLogin.findOrCreate({
             where: { vendor_id: req.contactPerson.vendorId, mobile },
             defaults: { vendor_id: req.contactPerson.vendorId, mobile },
@@ -258,7 +259,7 @@ const scan = async (req, rawToken, preferredEventId = null) => {
 /** GET /client/me/qr — the caller's own QR. */
 const myQr = async (req) => {
     if (req.contactPerson) {
-        const mobile = organizer.nationalOf(req.contactPerson.mobile);
+        const mobile = organizer.loginKeyOf(req.contactPerson.full);
         const [row] = await ContactPersonLogin.findOrCreate({
             where: { vendor_id: req.contactPerson.vendorId, mobile },
             defaults: { vendor_id: req.contactPerson.vendorId, mobile },

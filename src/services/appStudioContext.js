@@ -105,19 +105,25 @@ const withLibraryLook = (theme, look) => ({
 
 /** `schema` = the design (object or JSON text); only its theme ids are read here. */
 const loadContext = async (schema, companyId) => {
-    const theme = (parse(schema) || {}).theme || {};
-    const [components, heading, body, iconSet, palette] = await Promise.all([
+    const design = parse(schema) || {};
+    const theme = design.theme || {};
+    // A screen can have its own palette (a Multi Day design).
+    const own = [...new Set((Array.isArray(design.screens) ? design.screens : []).map((s) => toId(s?.paletteId)).filter(Boolean))];
+    const [components, heading, body, iconSet, palette, ownPalettes] = await Promise.all([
         listComponents(companyId),
         one(AppStudioFont, theme.headingFontId, companyId),
         one(AppStudioFont, theme.bodyFontId, companyId),
         one(AppStudioIconSet.scope('full'), theme.iconSetId, companyId),
         one(AppStudioPalette, theme.paletteId, companyId),
+        own.length ? AppStudioPalette.findAll({ where: { id: own, company_id: companyId } }) : [],
     ]);
+    const readPalette = (row) => resolvePalette(plainAsset(row, ['light', 'dark']));
     return {
         components: new Map(components.map((c) => [c.type_key, c])),
         fonts: { heading: plainAsset(heading, ['files']), body: plainAsset(body, ['files']) },
         iconSet: plainAsset(iconSet, ['glyphs']),
-        palette: resolvePalette(plainAsset(palette, ['light', 'dark'])),
+        palette: readPalette(palette),
+        palettes: new Map(ownPalettes.map((p) => [p.id, readPalette(p)])),
     };
 };
 
@@ -132,6 +138,7 @@ const loadUsage = async (companyId) => {
             published_schema->>'$.theme.fonts.heading.id' AS p_head, published_schema->>'$.theme.fonts.body.id' AS p_body,
             draft_schema->>'$.theme.iconSetId' AS d_icon, published_schema->>'$.theme.icons.id' AS p_icon,
             draft_schema->>'$.theme.paletteId' AS d_pal, published_schema->>'$.theme.palette.id' AS p_pal,
+            draft_schema->'$.screens[*].paletteId' AS d_pals, published_schema->'$.screens[*].paletteId' AS p_pals,
             draft_schema->'$.screens[*].widgets[*].type' AS d_types, published_schema->'$.screens[*].widgets[*].type' AS p_types
          FROM app_studio_themes
          WHERE deleted_at IS NULL AND (company_id = :companyId OR company_id IS NULL)
@@ -149,6 +156,7 @@ const loadUsage = async (companyId) => {
         for (const id of [r.d_head, r.d_body, r.p_head, r.p_body]) add('fontId', id, r.name);
         add('iconSetId', r.d_icon, r.name); add('iconSetId', r.p_icon, r.name);
         add('paletteId', r.d_pal, r.name); add('paletteId', r.p_pal, r.name);
+        for (const id of [...(parse(r.d_pals) || []), ...(parse(r.p_pals) || [])]) add('paletteId', id, r.name);
         for (const t of [...(parse(r.d_types) || []), ...(parse(r.p_types) || [])]) add('type', t, r.name);
     }
     return (kind, value) => [...(map.get(`${kind}:${value}`) || [])];

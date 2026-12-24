@@ -1,6 +1,6 @@
 const { EventFamilyMember, Event, EventMenu, EventParticipant } = require('../models');
 const ApiError = require('../utils/apiError');
-const mediaService = require('./media.service');
+const { assertEventFile } = require('./eventFile.service');
 
 /**
  * An event's FAMILY list — the people the organizer shows on the event's Family
@@ -255,9 +255,20 @@ const nextSort = async (eventId) => {
     return Number.isFinite(Number(last)) ? Number(last) + 1 : 0;
 };
 
-const create = async (clientId, eventId, body = {}) => {
+/**
+ * The photo is uploaded with the guest photo call, into the folder of whoever uploads: the owner,
+ * or the contact person ([uploaderId]; 0 = one without an account).
+ */
+const checkPhoto = (photo, event, uploaderId, current = null) => assertEventFile(photo, event, {
+    current,
+    folders: [event.website_client_id, uploaderId ?? event.website_client_id].map((id) => `guests/${Number(id)}/`),
+    message: 'Please upload the photo again.',
+});
+
+const create = async (clientId, eventId, body = {}, uploaderId = null) => {
     const event = await resolveEvent(clientId, eventId);
     const data = normalise(body, false);
+    await checkPhoto(data.photo, event, uploaderId);
     const row = await EventFamilyMember.create({
         ...data,
         event_id: event.id,
@@ -268,26 +279,19 @@ const create = async (clientId, eventId, body = {}) => {
     return present(row, { isOwner: true, settings: settingsOf(event) });
 };
 
-/** A replaced / deleted photo is removed from storage, best effort. */
-const dropPhoto = (url) => (url ? mediaService.deleteFile(url).catch(() => null) : null);
-
-const update = async (clientId, memberId, body = {}) => {
+// A replaced photo stays in storage, as before: it lies in the uploader's folder, not the event's.
+const update = async (clientId, memberId, body = {}, uploaderId = null) => {
     const row = await resolveMember(clientId, memberId);
     const event = await resolveEvent(clientId, row.event_id);
-    const before = row.photo;
     const data = normalise(body, true);
+    await checkPhoto(data.photo, event, uploaderId, row.photo);
     await row.update(data);
-    if (Object.prototype.hasOwnProperty.call(data, 'photo') && before && before !== data.photo) {
-        await dropPhoto(before);
-    }
     return present(row, { isOwner: true, settings: settingsOf(event) });
 };
 
 const remove = async (clientId, memberId) => {
     const row = await resolveMember(clientId, memberId);
-    const photo = row.photo;
     await row.destroy();
-    await dropPhoto(photo);
     return { removed: true };
 };
 

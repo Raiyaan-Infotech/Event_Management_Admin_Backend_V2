@@ -3,6 +3,7 @@ const oauthService = require('../services/websiteClientOAuth.service');
 const ApiResponse = require('../utils/apiResponse');
 const logger = require('../utils/logger');
 const { asyncHandler } = require('../utils/helpers');
+const { mobileForLog } = require('../utils/logPrivacy');
 const {
     generateWebsiteClientAccessToken, generateWebsiteClientRefreshToken, verifyRefreshToken,
     generateContactPersonAccessToken, generateContactPersonRefreshToken,
@@ -31,6 +32,24 @@ const register = asyncHandler(async (req, res) => {
     return ApiResponse.success(res, { client }, 'Account created successfully', 201);
 });
 
+/** Two-step sign-in is on for this account, and this browser is not one it trusts. */
+const owesSecondStep = async (req, client) => {
+    if (!(await twoFactorService.isEnabledFor(client.id))) return false;
+    const trustToken = req.cookies?.[COOKIE_DEVICE_TRUST];
+    const trust = trustToken ? verifyDeviceTrustToken(trustToken) : null;
+    return !(trust && trust.id === client.id && await twoFactorService.deviceTrustMatches(client.id, trust.tfa));
+};
+
+/** The answer in place of a session: a short-lived token for `verifyLogin2fa`. */
+const sendChallenge = (req, res, client, extra) => {
+    logger.logRequest(req, `Website login: 2FA challenge issued for client ${client.id}`);
+    return ApiResponse.success(res, {
+        requires_2fa: true,
+        challenge_token: generateWebsiteClient2faChallengeToken(client, extra),
+        expires_in: 10 * 60,
+    }, 'Enter your two-factor code to finish signing in');
+};
+
 /**
  * No auth, and no session issued until the identity check is COMPLETE.
  * Answers 401 for bad credentials, which is what the form shows as an inline
@@ -41,10 +60,8 @@ const register = asyncHandler(async (req, res) => {
  * than issue a session and ask for the code afterwards — which would mean a
  * real, cookie-bearing session existed before the second factor was ever
  * checked — this returns a short-lived CHALLENGE token instead, and
- * `verifyLogin2fa` is what actually opens the session. The Flutter app's
- * phone-OTP sign-in never reaches this branch: that is a deliberate product
- * decision (see the 2FA status endpoint's `covers.mobile_app: false`), so a
- * 2FA client can still get into the app without a code.
+ * `verifyLogin2fa` is what actually opens the session. Google / Facebook and
+ * the mobile code do the same since 2026-12-24.
  *
  * "Trust this device for 30 days" skips the challenge on a browser that
  * already proved it, via a cookie separate from the session — see
@@ -54,23 +71,7 @@ const login = asyncHandler(async (req, res) => {
     const vendorId = req.body.vendor_id || req.query.vendor_id || req.companyId || undefined;
     const client = await websiteClientService.login(req.body, vendorId);
 
-    if (await twoFactorService.isEnabledFor(client.id)) {
-        const trustToken = req.cookies?.[COOKIE_DEVICE_TRUST];
-        const trustDecoded = trustToken ? verifyDeviceTrustToken(trustToken) : null;
-        const trusted = Boolean(trustDecoded)
-            && trustDecoded.id === client.id
-            && await twoFactorService.deviceTrustMatches(client.id, trustDecoded.tfa);
-
-        if (!trusted) {
-            const challengeToken = generateWebsiteClient2faChallengeToken(client);
-            logger.logRequest(req, `Website login: 2FA challenge issued for ${client.email}`);
-            return ApiResponse.success(res, {
-                requires_2fa: true,
-                challenge_token: challengeToken,
-                expires_in: 10 * 60,
-            }, 'Enter your two-factor code to finish signing in');
-        }
-    }
+    if (await owesSecondStep(req, client)) return sendChallenge(req, res, client);
 
     // Issues the portal session. This used to hand back nothing at all —
     // deliberately, because there was no client portal to land in. There is one
@@ -116,6 +117,8 @@ const verifyLogin2fa = asyncHandler(async (req, res) => {
     if (!verified) {
         return ApiResponse.error(res, 'That code is not right. Check your authenticator app and try again.', 401);
     }
+    if (decoded.link) await oauthService.linkAccount(client.id, decoded.link, { samePerson: true });
+    client.unprovedSession = Boolean(decoded.unproved); // see mobileProof.service
 
     const { accessToken, refreshToken } = await sessionService.issueSession({ client, req });
     setWebsiteClientCookies(res, accessToken, refreshToken);
@@ -126,7 +129,13 @@ const verifyLogin2fa = asyncHandler(async (req, res) => {
     }
 
     logger.logRequest(req, `Website login: 2FA verified for ${client.email}`);
-    return ApiResponse.success(res, { client }, 'Login successful');
+    return ApiResponse.success(res, {
+        client,
+        // After Google / Facebook: the phone step still follows, as without two-step sign-in.
+        ...(decoded.social && !client.mobile
+            ? { needs_mobile: true, link_token: oauthService.signMobileToken(client.id) }
+            : {}),
+    }, 'Login successful');
 });
 
 /**
@@ -217,12 +226,26 @@ const oauthCallback = asyncHandler(async (req, res) => {
 
     try {
         const profile = await oauthService.exchangeCodeForProfile(provider, code);
-        const { client, created } = await oauthService.findOrCreateFromProfile({
+        const { client, created, link } = await oauthService.findOrCreateFromProfile({
             providerName: String(provider).toLowerCase(),
             profile,
             vendorId: decoded.v,
             companyId: decoded.c ?? null,
         });
+
+        if (await owesSecondStep(req, client)) {
+            // No session yet. The token goes after the "#", which browsers never send to a server.
+            // `message` is what a page from before this change shows.
+            const url = new URL(decoded.r);
+            url.searchParams.set('auth', 'two_factor');
+            url.searchParams.set('message', 'Your account uses two-step verification. Please sign in with your email and password.');
+            url.hash = new URLSearchParams({
+                challenge_token: generateWebsiteClient2faChallengeToken(client, { social: true, ...(link ? { link } : {}) }),
+            }).toString();
+            logger.logRequest(req, `OAuth ${provider}: 2FA challenge issued for client ${client.id}`);
+            return res.redirect(url.toString());
+        }
+        if (link) await oauthService.linkAccount(client.id, link, { samePerson: true });
 
         logger.logRequest(req, `OAuth ${created ? 'signup' : 'login'}: ${client.email} via ${provider}`);
 
@@ -296,10 +319,7 @@ const oauthCallback = asyncHandler(async (req, res) => {
     }
 });
 
-/**
- * Issues a code for the mobile step. See the service: the code is real, the
- * DELIVERY is not — there is no SMS provider in this backend yet.
- */
+/** Sends a code for the mobile step, the same way as the sign-up form. */
 const sendMobileOtp = asyncHandler(async (req, res) => {
     const result = await oauthService.sendMobileOtp({
         token: req.body.token,
@@ -412,7 +432,7 @@ const sessionPayload = async (client, req) => {
     // until its next launch.
     const [{ accessToken, refreshToken }, me] = await Promise.all([
         sessionService.issueSession({ client, req }),
-        require('../services/clientPortal.service').getMe(client.id),
+        require('../services/clientPortal.service').getMe(client.id, { unprovedSession: client.unprovedSession }),
     ]);
     return {
         client: me || client,
@@ -438,8 +458,14 @@ const verifyLoginOtp = asyncHandler(async (req, res) => {
 
     if (client && client.contactPerson) {
         const cpPayload = await contactPersonPayload(client.contactPerson);
-        logger.logRequest(req, `Mobile OTP login: contact person ${client.contactPerson.mobile}`);
+        logger.logRequest(req, `Mobile OTP login: contact person ${mobileForLog(client.contactPerson.mobile)}`);
         return ApiResponse.success(res, cpPayload, 'Login successful');
+    }
+
+    if (await owesSecondStep(req, client)) {
+        // The website says it can ask for the second code. The app cannot, and gets a refusal it can show.
+        if (req.body.two_factor !== true) return ApiResponse.error(res, twoFactorService.APP_MESSAGE, 403);
+        return sendChallenge(req, res, client, { unproved: Boolean(client.unprovedSession) });
     }
 
     // Cookies are set as well, so the SAME endpoint works if the web portal ever
@@ -498,10 +524,13 @@ const refreshSession = asyncHandler(async (req, res) => {
     const decoded = verifyRefreshToken(token);
     if (decoded && decoded.type === 'contact_person') {
         // Still the contact person of an event? Otherwise the session ends.
-        const cp = await require('../services/eventOrganizer.service')
-            .contactPersonFor(decoded.mobile, decoded.vendorId);
+        // No `full` = a token from before 2026-12-24, whose code may never have been checked.
+        const cp = decoded.full && await require('../services/eventOrganizer.service')
+            .contactPersonFor(decoded.full, decoded.vendorId);
         if (!cp) {
-            return ApiResponse.error(res, 'You are no longer the contact person of an event.', 401);
+            return ApiResponse.error(res, decoded.full
+                ? 'You are no longer the contact person of an event.'
+                : 'Please sign in again with the code sent to your mobile number.', 401);
         }
         return ApiResponse.success(res, await contactPersonPayload(cp), 'Session refreshed');
     }

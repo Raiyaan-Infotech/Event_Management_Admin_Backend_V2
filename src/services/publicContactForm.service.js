@@ -6,6 +6,7 @@
 const { sequelize, Sequelize, ContactMessage } = require('../models');
 const ApiError = require('../utils/apiError');
 const { resolveSite } = require('./companyPublicSite.service');
+const alerts = require('./contactAlert.service');
 
 const EMAIL_RE = /^[^\s@<>"',;:\\]+@[^\s@<>"',;:\\]+\.[^\s@<>"',;:\\]{2,}$/;
 const LIMITS = { name: 150, email: 190, phone: 25, message: 5000 };
@@ -54,9 +55,10 @@ const submit = async (body, { origin }) => {
     ]);
     if (settings && Number(settings.contact_form_enabled) === 0) throw ApiError.forbidden('This website is not taking messages right now.');
     if (body.category_id && !category) throw ApiError.validationError('Please choose a subject from the list.');
-    await ContactMessage.create({
+    const message = await ContactMessage.create({
         ...values, phone: values.phone || null, company_id: site.company_id, website_id: site.id, category_id: category?.id || null, subject: category?.name || null, status: 'new',
     });
+    alerts.notifyNew(message);
 };
 
 module.exports = { submit };

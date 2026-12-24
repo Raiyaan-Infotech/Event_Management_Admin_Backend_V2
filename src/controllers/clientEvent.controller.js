@@ -161,10 +161,8 @@ const remove = asyncHandler(async (req, res) => {
  * between.
  *
  * Deliberately behind the client session. The token is a capability — whoever
- * holds it can read the event — so an open endpoint would let anyone who
- * photographed an invitation pull the client id and plan id out of it. If
- * venue-side scanning by non-clients is needed later, that wants its own
- * endpoint returning a narrowed payload, not this one made public.
+ * holds it can read the event. The answer is the short public view only, because
+ * every guest's phone is signed in too.
  */
 const decodeQr = asyncHandler(async (req, res) => {
     const token = req.body?.token ?? req.body?.qr_token;

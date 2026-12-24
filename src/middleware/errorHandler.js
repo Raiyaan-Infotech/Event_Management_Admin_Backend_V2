@@ -1,5 +1,9 @@
+const { isProductionLike } = require('../utils/env');
+const { errorForLog } = require('../utils/logPrivacy');
+const ApiError = require('../utils/apiError');
+
 const errorHandler = (err, req, res, next) => {
-  console.error('Error:', err);
+  console.error('Error:', errorForLog(err));
 
   // Sequelize validation error
   if (err.name === 'SequelizeValidationError') {
@@ -64,6 +68,7 @@ const errorHandler = (err, req, res, next) => {
     return res.status(err.statusCode).json({
       success: false,
       message: err.message,
+      ...(err instanceof ApiError ? err.details : null),
       // Structured details some errors carry (e.g. the events blocking an availability change).
       ...(Array.isArray(err.errors) && err.errors.length ? { errors: err.errors } : {}),
     });
@@ -72,7 +77,7 @@ const errorHandler = (err, req, res, next) => {
   // Default server error
   res.status(500).json({
     success: false,
-    message: process.env.NODE_ENV === 'production'
+    message: isProductionLike()
       ? 'Internal server error'
       : err.message,
   });

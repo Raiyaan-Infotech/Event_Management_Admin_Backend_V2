@@ -97,9 +97,10 @@ const htmlToText = (html) => String(html || '')
 
 /**
  * Sends one email. `to` may be a string or an array (each address gets the same mail).
+ * `noReplyTo` = one-way: no Reply-To at all, not even SES_REPLY_TO.
  * Returns { messageId }. Throws with SES's reason on failure.
  */
-const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress, attachments } = {}) => {
+const send = async ({ to, subject, html, text, replyTo, noReplyTo = false, fromName, fromAddress, attachments } = {}) => {
     if (!isConfigured()) {
         throw new Error(`Amazon SES is not configured on the server (missing ${missingVars().join(', ')}).`);
     }
@@ -110,7 +111,7 @@ const send = async ({ to, subject, html, text, replyTo, fromName, fromAddress, a
     const sender = String(fromAddress || '').trim().toLowerCase() || fromEmail();
     assertSenderAllowed(sender);
 
-    const reply = replyTo || env('SES_REPLY_TO');
+    const reply = noReplyTo ? '' : replyTo || env('SES_REPLY_TO');
     const input = {
         FromEmailAddress: fromHeader(fromName, sender),
         Destination: { ToAddresses: list },

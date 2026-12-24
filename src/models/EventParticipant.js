@@ -61,6 +61,8 @@ module.exports = (sequelize) => {
         email: { type: DataTypes.STRING(255), allowNull: true },
         dial_code: { type: DataTypes.STRING(8), allowNull: true, defaultValue: '+91' },
         mobile: { type: DataTypes.STRING(20), allowNull: true },
+        /** Typed on the join form, never proven: shown to the organizer, never matched on (utils/participantMobile.js). */
+        unverified_mobile: { type: DataTypes.STRING(20), allowNull: true },
         /** Its own column — the CSV carries Phone and WhatsApp separately, and
          *  for plenty of people they genuinely differ. */
         whatsapp: { type: DataTypes.STRING(20), allowNull: true },

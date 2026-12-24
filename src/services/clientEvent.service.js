@@ -1924,12 +1924,17 @@ const notifyEventStatus = (clientId, event, statusBefore) => {
  * The token carries only the event id (and when it was issued); the event itself
  * is read LIVE, so a scanner always sees the current details. `payload` and
  * `event` are returned side by side.
+ *
+ * Anybody signed in may scan any invitation, so only what the invitation itself shows goes out
+ * (2026-12-24): no contact number or email, owner, plan or tenant.
  */
 const resolveQrToken = async (token) => {
     const payload = eventQr.decrypt(token);
     if (!payload) return null;
 
-    const expanded = eventQr.expandPayload(payload);
+    const {
+        company_id: _c, vendor_id: _v, website_client_id: _w, subscription_plan_id: _p, ...expanded
+    } = eventQr.expandPayload(payload);
     if (!expanded.event_id) return { payload: expanded, event: null };
 
     const event = await Event.findOne({
@@ -1937,7 +1942,9 @@ const resolveQrToken = async (token) => {
         include: EVENT_INCLUDE,
     });
 
-    return { payload: expanded, event: event ? present(event) : null };
+    // Required here: that service needs this one.
+    const { publicEvent } = require('./guestRegistration.service');
+    return { payload: expanded, event: event ? publicEvent(event) : null };
 };
 
 /**

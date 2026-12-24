@@ -7,6 +7,7 @@ const { Sequelize, Setting, Decoration, FrameStyle, EventTemplate } = require('.
 const { Op } = Sequelize;
 const logger = require('../utils/logger');
 const ApiError = require('../utils/apiError');
+const { uploadPath } = require('../utils/uploadPath');
 
 let sharp;
 try {
@@ -199,6 +200,7 @@ const dataUriToFile = (value, originalName = 'upload') => {
  */
 const upload = async (file, options = {}, companyId = 1) => {
   bustList();
+  if (options.customPath) uploadPath(options.customPath);
   try {
     // Apply image compression if enabled
     file = await maybeCompressImage(file);
@@ -220,7 +222,7 @@ const upload = async (file, options = {}, companyId = 1) => {
       let result;
       if (driver === 'local') {
         result = await uploadLocal(file, newPath);
-        const oldFullPath = path.join(__dirname, '../../uploads', oldRelPath);
+        const oldFullPath = uploadPath(oldRelPath);
         if (fs.existsSync(oldFullPath)) fs.unlinkSync(oldFullPath);
       } else {
         result = await uploadS3(file, newPath, config, false);
@@ -302,7 +304,7 @@ const uploadDataUrisInHtml = async (html = '', options = {}, companyId = 1) => {
  * Upload to local filesystem
  */
 const uploadLocal = async (file, filePath) => {
-  const uploadDir = path.join(__dirname, '../../uploads', path.dirname(filePath));
+  const uploadDir = path.dirname(uploadPath(filePath));
 
   // Create directory if it doesn't exist
   if (!fs.existsSync(uploadDir)) {
@@ -386,12 +388,13 @@ const uploadS3 = async (file, filePath, config, isOverwrite = false) => {
  */
 const deleteFile = async (filePath, companyId = 1) => {
   bustList();
+  uploadPath(filePath); // refuses a path outside the uploads folder
   try {
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
 
     if (driver === 'local') {
-      const fullPath = path.join(__dirname, '../../uploads', filePath);
+      const fullPath = uploadPath(filePath);
       if (fs.existsSync(fullPath)) {
         fs.unlinkSync(fullPath);
       }
@@ -461,7 +464,7 @@ const deleteByUrl = async (url, companyId = 1) => {
       if (!m) return false;
       const rel = decodeURIComponent(m[1].split('?')[0]);
       if (rel.includes('..')) return false;
-      const fullPath = path.join(__dirname, '../../uploads', rel);
+      const fullPath = uploadPath(rel);
       if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
       return true;
     }
@@ -520,8 +523,7 @@ const listFiles = async (folder = '', companyId = 1) => {
 };
 
 const listFilesLocal = (folder) => {
-  const base = path.join(__dirname, '../../uploads');
-  const dir = folder ? path.join(base, folder) : base;
+  const dir = uploadPath(folder, { allowRoot: true });
 
   if (!fs.existsSync(dir)) {
     return { folders: [], files: [], path: folder };
@@ -619,7 +621,7 @@ const createFolder = async (folder, companyId = 1) => {
     const driver = config.driver || 'local';
 
     if (driver === 'local') {
-      const dir = path.join(__dirname, '../../uploads', folder);
+      const dir = uploadPath(folder);
       fs.mkdirSync(dir, { recursive: true });
       return { path: folder, name: path.basename(folder) };
     }
@@ -644,6 +646,8 @@ const createFolder = async (folder, companyId = 1) => {
  */
 const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
   bustList();
+  uploadPath(sourcePath);
+  uploadPath(`${targetFolder || ''}/${newName}`);
   try {
     const config = await getMediaSettings(companyId);
     const driver = config.driver || 'local';
@@ -656,9 +660,9 @@ const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
     const targetPath = cleanFolder ? `${cleanFolder}/${newName}` : newName;
 
     if (driver === 'local') {
-      const srcFile = path.join(__dirname, '../../uploads', cleanSource);
+      const srcFile = uploadPath(cleanSource);
       // Only do path.join if targetPath isn't somehow resolving weirdly
-      const destFile = path.join(__dirname, '../../uploads', targetPath);
+      const destFile = uploadPath(targetPath);
 
       if (!fs.existsSync(srcFile)) throw new Error(`Source file does not exist: ${srcFile}`);
 
@@ -694,6 +698,7 @@ const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
  */
 const moveFile = async (sourcePath, targetFolder, companyId = 1) => {
   bustList();
+  uploadPath(sourcePath);
   try {
     const fileName = path.basename(sourcePath);
     const result = await copyFile(sourcePath, targetFolder, fileName, companyId);
@@ -710,6 +715,7 @@ const moveFile = async (sourcePath, targetFolder, companyId = 1) => {
  */
 const renameFile = async (pathStr, newName, companyId = 1) => {
   bustList();
+  uploadPath(pathStr);
   try {
     const targetFolder = path.dirname(pathStr) === '.' ? 'uploads' : path.dirname(pathStr);
     const result = await copyFile(pathStr, targetFolder === 'uploads' ? '' : targetFolder, newName, companyId);

@@ -3,6 +3,7 @@ const {
 } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 const { TtlCache } = require('../utils/ttlCache');
 
 /**
@@ -55,10 +56,6 @@ const has = (body, f) => Object.prototype.hasOwnProperty.call(body, f);
 const bool = (v) => v === true || v === 1 || v === '1' || v === 'true';
 const extOf = (name) => (String(name || '').split('.').pop() || '').toLowerCase();
 const today = () => new Date().toISOString().slice(0, 10);
-
-const dropFile = (url, companyId) => (url
-    ? mediaService.deleteByUrl(url, companyId || 1).catch(() => null)
-    : Promise.resolve());
 
 /** Same for every event and changes only when the table is edited — kept a minute. */
 const categoryCache = new TtlCache(60 * 1000);
@@ -179,12 +176,13 @@ const getOne = async (clientId, id) => {
     return { download: present(row, { isOwner, member }), can_edit: isOwner };
 };
 
-/** The uploaded file's fields, checked: the URL must be ours, the type one we accept. */
-const fileFields = (body) => {
+/** The uploaded file's fields, checked: the URL must be a file of this event, the type one we accept. */
+const fileFields = async (body, event, current = null) => {
     const url = clean(body.file_url, 500);
     const name = clean(body.file_name, 255);
     if (!url || !name) throw ApiError.badRequest('Please upload a file.');
     if (!MEDIA_URL.test(url)) throw ApiError.badRequest('Invalid file.');
+    await assertEventFile(url, event, { current, message: 'Please upload the file again.' });
     const ext = extOf(name);
     if (!FILE_TYPES[ext]) throw ApiError.badRequest('That file type is not supported.');
     const size = Math.max(0, Math.floor(Number(body.file_size) || 0));
@@ -217,7 +215,7 @@ const create = async (clientId, eventId, body = {}) => {
     const title = clean(body.title, 150);
     if (!title) throw ApiError.badRequest('Please fill all mandatory fields.');
     const category = await checkCategory(body.category_key);
-    const file = fileFields(body);
+    const file = await fileFields(body, event);
     const first = await EventDownload.min('sort_order', { where: { event_id: event.id } });
     const row = await EventDownload.create({
         event_id: event.id,
@@ -248,7 +246,7 @@ const update = async (clientId, id, body = {}) => {
     if (has(body, 'category_key')) row.category_key = await checkCategory(body.category_key);
     let oldFile = null;
     if (has(body, 'file_url')) {
-        const file = fileFields(body);
+        const file = await fileFields(body, { ...row.toJSON(), id: row.event_id }, row.file_url);
         if (file.file_url !== row.file_url) oldFile = row.file_url;
         Object.assign(row, file);
     }
@@ -258,15 +256,15 @@ const update = async (clientId, id, body = {}) => {
     if (has(body, 'expires_at')) row.expires_at = checkDate(body.expires_at);
     if (has(body, 'show_in_app')) row.show_in_app = bool(body.show_in_app);
     await row.save();
-    if (oldFile) await dropFile(oldFile, row.company_id);
+    if (oldFile) await dropEventFiles(oldFile, { eventId: row.event_id, companyId: row.company_id });
     return present(row);
 };
 
 const remove = async (clientId, id) => {
     const row = await resolveRow(clientId, id);
-    const { file_url: url, company_id: companyId } = row;
+    const { file_url: url, company_id: companyId, event_id: eventId } = row;
     await row.destroy();
-    await dropFile(url, companyId);
+    await dropEventFiles(url, { eventId, companyId });
     return { removed: true };
 };
 
@@ -309,9 +307,7 @@ const uploadFile = async (clientId, eventId, file) => {
 /** A deleted event's files leave storage, then its rows go. */
 const purgeEvent = async (eventId) => {
     const rows = await EventDownload.findAll({ where: { event_id: eventId }, attributes: ['file_url', 'company_id'], raw: true });
-    for (let i = 0; i < rows.length; i += 5) {
-        await Promise.all(rows.slice(i, i + 5).map((r) => dropFile(r.file_url, r.company_id)));
-    }
+    await dropEventFiles(rows.map((r) => r.file_url), { eventId, companyId: rows[0]?.company_id, eventDeleted: true });
     await EventDownload.destroy({ where: { event_id: eventId } });
 };
 

@@ -41,7 +41,7 @@ const pushAudienceController = require('../controllers/clientPushAudience.contro
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 const eventNotificationTemplateController = require('../controllers/clientEventNotificationTemplate.controller');
 const { isWebsiteClientAuthenticated } = require('../middleware/websiteClientAuth');
-const { codeLimiter } = require('../middleware/rateLimit');
+const { codeLimiter, mobileCodeLimiter, deletionCodeLimiter } = require('../middleware/rateLimit');
 const { eventOrganizerAccess } = require('../middleware/eventOrganizerAccess');
 
 /**
@@ -86,11 +86,19 @@ router.delete('/events/:id/download-logs/participants/:participantId', downloadL
 // Self-service account management. No id parameter anywhere: each acts on the
 // session's own client, so none of them can be aimed at another account.
 router.put('/me', controller.updateMe);
+// Change or confirm the mobile number: a code to that number, then the save (docs: clientMobileChange.service.js).
+router.post('/me/mobile/request', authLimiter, mobileCodeLimiter, controller.requestMobileCode);
+router.post('/me/mobile/verify', codeLimiter, controller.verifyMobileCode);
 router.put('/me/password', controller.changeMyPassword);
 // Set Password for an account with none (Google sign-up): code to the email, then the password.
 router.post('/me/password/set-code', authLimiter, controller.requestSetPasswordCode);
 router.post('/me/password/set', codeLimiter, controller.setMyPassword);
-router.delete('/me', controller.deleteMyAccount);
+// Delete account: what is in the way, a code to the account's own mobile / email, then the deletion.
+// POST is for callers that cannot send a body with DELETE; both do the same.
+router.get('/me/deletion', controller.deletionSummary);
+router.post('/me/deletion/code', authLimiter, deletionCodeLimiter, controller.requestDeletionCode);
+router.post('/me/deletion', codeLimiter, controller.deleteMyAccount);
+router.delete('/me', codeLimiter, controller.deleteMyAccount);
 
 /**
  * Settings — preferences and notification choices.

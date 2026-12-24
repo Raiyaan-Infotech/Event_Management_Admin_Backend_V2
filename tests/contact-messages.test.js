@@ -1,6 +1,6 @@
 /**
  * Contact Messages (2026-12-23): the public form, the admin list, notes, status, replies,
- * follow-ups, permissions and company borders. Local database, no server needed.
+ * follow-ups, permissions and company borders, the bell and the alert email. Local database, no server needed.
  * Works in company numbers nobody uses and deletes every row it makes. No email leaves the
  * machine: Amazon SES is switched off here and replies go to a catcher on this computer.
  *
@@ -10,10 +10,14 @@ require('dotenv').config();
 for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'SES_ACCESS_KEY_ID', 'SES_SECRET_ACCESS_KEY', 'AWS_REGION', 'SES_REGION']) process.env[k] = '';
 process.env.NODE_ENV = 'test'; // the "localhost" shortcut of the public form must be off
 const http = require('http');
+const net = require('net');
 const app = require('../src/app');
 const m = require('../src/models');
 const ses = require('../src/services/sesMailer.service');
 const { ensureContactMessages } = require('../src/database/ensureContactMessages');
+const { ensureContactAlerts } = require('../src/database/ensureContactAlerts');
+const { MySqlRateLimitStore } = require('../src/middleware/rateLimitStore');
+const { PER_HOUR } = require('../src/services/contactAlert.service');
 const { generateAccessToken } = require('../src/utils/jwt');
 const { zonedToUtc, zonedDay, addDays, daysBetween } = require('../src/utils/zonedTime');
 const catcher = require('./helpers/smtpCatcher');
@@ -27,10 +31,10 @@ const ok = (label, cond, extra) => {
 };
 const sql = async (q, r) => (await m.sequelize.query(q, { replacements: r }))[0];
 const cleanup = async () => {
-    for (const t of ['company_website_contact_messages', 'company_website_contact_categories', 'company_website_contact_settings', 'company_websites', 'email_configs', 'email_templates', 'settings']) {
+    for (const t of ['company_website_contact_messages', 'company_website_contact_categories', 'company_website_contact_settings', 'company_websites', 'email_configs', 'email_templates', 'settings', 'contact_alert_settings']) {
         await sql(`DELETE FROM ${t} WHERE company_id IN (${A}, ${B})`); // notes, replies, events and follow-ups go with the message
     }
-    await sql("DELETE FROM rate_limit_hits WHERE rl_key LIKE 'contact:10.9.0.%' OR rl_key = 'contact:10.8.8.8'").catch(() => {}); // table is made on first use
+    await sql("DELETE FROM rate_limit_hits WHERE rl_key LIKE 'contact:10.9.0.%' OR rl_key = 'contact:10.8.8.8' OR rl_key LIKE 'contact-alert:9900%'").catch(() => {}); // table is made on first use
 };
 
 (async () => {
@@ -38,7 +42,8 @@ const cleanup = async () => {
     m.sequelize.options.logging = false;
     if (ses.isConfigured()) throw new Error('Amazon SES must be off in this test.');
     await ensureContactMessages();
-    ok('second start changes nothing', (await ensureContactMessages()) === false);
+    await ensureContactAlerts();
+    ok('second start changes nothing', (await ensureContactMessages()) === false && (await ensureContactAlerts()) === false);
     await cleanup();
 
     const mail = await catcher();
@@ -140,6 +145,7 @@ const cleanup = async () => {
         const cfg = (port) => sql("INSERT INTO email_configs (company_id, name, driver, host, port, encryption, from_email, from_name, is_active, is_default) VALUES (?, 'QA', 'smtp', '127.0.0.1', ?, 'none', 'qa@eventinvit.test', 'QA', 1, 1)", [A, port]);
         await cfg(1);
         r = await call('GET', `/contact-messages/${id1}/reply`);
+        const r0 = r;
         const from = r.data.senders[0]?.id;
         ok('reply form: to, sender, subject', r.data.to === 'rahul@example.com' && from && r.data.subject === 'Re: QA Weddings', r.data);
         r = await reply({ from }); ok('mail server down -> 502, nothing pretended', r.status === 502, r);
@@ -147,8 +153,15 @@ const cleanup = async () => {
         await sql('UPDATE email_configs SET port = ? WHERE company_id = ?', [mail.port, A]);
         r = await reply({ from, body: '<p> </p>' }); ok('empty message refused', r.status === 400, r);
         r = await reply({ from }, { name: 'virus.exe', data: 'MZ' }); ok('attachment of another kind refused', r.status === 400, r);
+        const r2 = r0.data.senders[0];
+        await sql("INSERT INTO company_website_contact_settings (company_id, website_id, contact_form_enabled, email) SELECT ?, id, 1, 'public-page@example.com' FROM company_websites WHERE company_id = ?", [A, A]);
         r = await reply({ from }, { name: 'plan.pdf', data: '%PDF-1.4\n%%EOF' }); ok('reply sent', r.status === 201, r);
         const sent = mail.mails[0];
+        await sql('DELETE FROM company_website_contact_settings WHERE company_id = ?', [A]);
+        const flat = sent.raw.replace(/=\n/g, '').replace(/=3D/g, '=');
+        ok('reply is one-way: no Reply-To, not the website address either', !/^Reply-To:/im.test(sent.raw) && !sent.raw.includes('public-page@example.com'), sent.raw);
+        ok('reply ends with: do not reply, use the contact form (link)', (flat.match(/please do not reply/g) || []).length === 1 && flat.includes('<a href="https://qa-contact-a.eventinvit.test/contact">contact form</a>'), flat);
+        ok('reply form says the mailbox is a real one', r2.no_reply === false, r2);
         ok('captured email: address, no script, attachment', mail.mails.length === 1 && sent.to.join() === 'rahul@example.com' && !/alert\(1\)/.test(sent.raw) && /plan\.pdf/.test(sent.raw) && /<s>you<\/s>/.test(sent.raw), sent);
         r = await call('GET', `/contact-messages/${id1}`);
         ok('reply in the history, status Awaiting Reply', r.data.status === 'awaiting_reply' && r.data.replies.length === 1 && r.data.replies[0].attachments[0].name === 'plan.pdf' && r.data.timeline.some((e) => e.type === 'reply_sent'), r.data);
@@ -156,7 +169,7 @@ const cleanup = async () => {
         // ---- follow-ups
         ok('time zones: IST, summer and winter time', zonedToUtc('2026-01-29', '10:00', TZ).toISOString() === '2026-01-29T04:30:00.000Z' && zonedToUtc('2026-07-01', '10:00', 'America/New_York').toISOString() === '2026-07-01T14:00:00.000Z' && zonedToUtc('2026-01-01', '10:00', 'America/New_York').toISOString() === '2026-01-01T15:00:00.000Z');
         const plan = { contact_id: id1, title: 'Call about the venue', channel: 'phone', date: addDays(today, 1), time: '10:00', timezone: TZ, reminder_minutes: 30, notes: 'Ask about the date' };
-        for (const [label, change] of [['past time', { date: addDays(today, -1) }], ['no title', { title: '' }], ['WhatsApp', { channel: 'whatsapp' }], ['no timezone', { timezone: 'Mars/One' }], ['bad time', { time: '25:00' }], ['odd reminder', { reminder_minutes: 7 }]]) {
+        for (const [label, change] of [['past time', { date: addDays(today, -1) }], ['no title', { title: '' }], ['WhatsApp', { channel: 'whatsapp' }], ['In-App: follow-ups are never sent', { channel: 'in_app' }], ['no timezone', { timezone: 'Mars/One' }], ['bad time', { time: '25:00' }], ['odd reminder', { reminder_minutes: 7 }]]) {
             r = await call('POST', '/contact-follow-ups', { ...plan, ...change }); ok(`schedule refused: ${label}`, r.status === 400, r);
         }
         r = await call('POST', '/contact-follow-ups', { ...plan, contact_id: other }); ok("schedule refused: another company's contact", r.status === 404, r);
@@ -209,6 +222,98 @@ const cleanup = async () => {
         r = await call('GET', '/contact-messages/stats'); ok('stats', r.data.total === 3 && r.data.in_progress === 1 && r.data.resolved === 1 && r.data.archived_spam === 1, r.data);
         r = await call('DELETE', `/contact-messages/${id2}`); ok('delete', r.status === 200, r);
         ok('deleted: gone from the screens, row kept', (await call('GET', `/contact-messages/${id2}`)).status === 404 && (await sql('SELECT deleted_at FROM company_website_contact_messages WHERE id = ?', [id2]))[0].deleted_at !== null);
+
+        // ---- the bell
+        const bellNew = async (opt) => (await call('GET', '/contact-follow-ups/reminders', null, opt)).data;
+        await sql("UPDATE company_website_contact_messages SET opened_at = UTC_TIMESTAMP() WHERE company_id = ?", [A]);
+        ok('bell: nothing new', (await bellNew()).new_messages.count === 0);
+        r = await post({ ...good, name: 'Bell One' }); const bell1 = (await bellNew()).new_messages;
+        ok('bell: a new message shows, without email or phone', r.status === 201 && bell1.count === 1 && bell1.items[0].name === 'Bell One' && !/98765|example\.com/i.test(JSON.stringify(bell1)), bell1);
+        r = await post({ ...good, website: 'http://bot' }); ok('bell: the bot trap never rings', r.status === 400 && (await bellNew()).new_messages.count === 1);
+        ok("bell: another company sees only its own", (await bellNew({ company: B })).new_messages.items.every((x) => x.id === other));
+        ok('bell: follow-up reminders still there', (await bellNew()).count === 0 && Array.isArray((await bellNew()).items));
+        r = await call('GET', '/contact-follow-ups/reminders', null, { auth: plainToken, company: plain.company_id }); ok('bell: needs contact.view', had ? r.status === 200 : r.status === 403, r);
+        const changedAt = async (id) => String((await sql('SELECT updated_at FROM company_website_contact_messages WHERE id = ?', [id]))[0].updated_at);
+        await sql("UPDATE company_website_contact_messages SET updated_at = '2026-01-01 00:00:00' WHERE id = ?", [bell1.items[0].id]);
+        const before = await changedAt(bell1.items[0].id);
+        await call('GET', '/contact-messages'); ok('bell: the list does not clear it', (await bellNew()).new_messages.count === 1);
+        await call('GET', `/contact-messages/${bell1.items[0].id}`, null, { company: B }); ok("bell: another company cannot clear it", (await bellNew()).new_messages.count === 1);
+        r = await call('GET', `/contact-messages/${bell1.items[0].id}`);
+        ok('bell: opening it clears it; still New, not "changed"', r.data.status === 'new' && (await bellNew()).new_messages.count === 0 && (await changedAt(bell1.items[0].id)) === before, r);
+        const ring = async (name) => (await m.ContactMessage.create({ company_id: A, name, email: 'x@example.com', message: 'x', status: 'new' })).id;
+        const [n1, n2, n3, n4] = [await ring('N1'), await ring('N2'), await ring('N3'), await ring('N4')];
+        ok('bell: newest first', (await bellNew()).new_messages.items.map((x) => x.name).join() === 'N4,N3,N2,N1');
+        await call('PATCH', `/contact-messages/${n1}/status`, { status: 'in_progress' }); await call('POST', `/contact-messages/${n2}/spam`, { reason: 'Other' }); await call('POST', `/contact-messages/${n3}/archive`, {}); await call('DELETE', `/contact-messages/${n4}`);
+        ok('bell: another status, spam, archive and delete clear it', (await bellNew()).new_messages.count === 0);
+
+        // ---- the alert email
+        mail.mails.length = 0;
+        const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+        const mails = async (n) => { for (let i = 0; i < 60 && mail.mails.length < n; i += 1) await wait(50); await wait(300); return mail.mails.splice(0); };
+        const hits = new MySqlRateLimitStore('contact-alert');
+        const decode = (raw) => { const at = raw.indexOf('\n\n'); const body = raw.slice(at); const head = raw.slice(0, at).replace(/\n[ \t]+/g, ' '); return { head, body: /quoted-printable/i.test(head) ? Buffer.from(body.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, (x, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString() : /base64/i.test(head) ? Buffer.from(body, 'base64').toString() : body }; };
+        await sql("INSERT INTO company_website_contact_settings (company_id, website_id, contact_form_enabled, email) SELECT ?, id, 1, 'public-page@example.com' FROM company_websites WHERE company_id = ?", [A, A]);
+        r = await call('GET', '/contact-messages/alert-email'); ok('alert address: empty until somebody sets it', r.status === 200 && r.data.email === '', r);
+        r = await post(good); ok('no address: saved, no email; the public website address is not used', r.status === 201 && (await mails(0)).length === 0, r);
+        for (const bad of ['x', 'a@b', 'a@example.com, b@example.com', 'josé@example.com', 'a@example.com\r\nBcc: b@example.com', `${'a'.repeat(65)}@example.com`]) { r = await call('PUT', '/contact-messages/alert-email', { email: bad }); ok(`alert address refused: ${JSON.stringify(bad).slice(0, 40)}`, r.status === 400, r); }
+        const team = 'team-inbox@example.com';
+        r = await call('PUT', '/contact-messages/alert-email', { email: ` ${team.toUpperCase()} ` }); ok('alert address saved', r.status === 200 && r.data.email === team && (await call('GET', '/contact-messages/alert-email')).data.email === team, r);
+        ok('alert address: own company only', (await call('GET', '/contact-messages/alert-email', null, { company: B })).data.email === '');
+        for (const [who, opt, want] of [['not signed in', { auth: null }, 401], ['without the permission', { auth: plainToken, company: plain.company_id }, had ? null : 403]]) {
+            for (const [me, b] of [['GET'], ['PUT', { email: 'thief@example.com' }]]) if (want) { r = await call(me, '/contact-messages/alert-email', b, opt); ok(`alert address: ${me} ${who} -> ${want}`, r.status === want, r); }
+        }
+        const open = await Promise.all([`/website-builder/contact-settings?company_id=${A}`, '/public/site/bundle?slug=qa-contact-a'].map((p) => call('GET', p, null, { auth: null })));
+        ok('alert address is not on the public website', open.every((x) => x.status === 200 && x.raw.includes('public-page@example.com') && !x.raw.includes('team-inbox')), open.map((x) => [x.status, x.raw.slice(0, 200)]));
+
+        r = await post({ ...good, name: 'Eve <img src=x onerror=alert(1)> {{app_name}}', message: `<script>alert(2)</script>\n<a href="http://evil.test">click</a>${' long'.repeat(100)} THE-END` });
+        let got = await mails(1); const one = got[0] && decode(got[0].raw);
+        ok('alert: one email, to the set address only', r.status === 201 && got.length === 1 && got[0].to.join() === team, got);
+        ok('alert: answers go to the customer', /^Reply-To: rahul@example\.com$/im.test(one.head) && /Reply to this email to write straight/.test(one.body) && !/do not reply/i.test(one.body), one.head);
+        ok('alert: who, subject, link to this message', one.body.includes('rahul@example.com') && one.body.includes('+91 98765 43210') && one.body.includes('QA Weddings') && new RegExp(`/admin/contact\\?message=${(await bellNew()).new_messages.items[0].id}"`).test(one.body), one.body);
+        ok('alert: customer text is escaped and never filled in', !/<script>|<img|<a href="http:\/\/evil/i.test(one.body) && one.body.includes('&lt;script&gt;') && one.body.includes('&lt;img') && one.body.includes('{{app_name}}'), one.body);
+        ok('alert: only the start of a long message', !one.body.includes('THE-END') && /lo?n?g?…/.test(one.body));
+        r = await post({ ...good, website: 'http://bot' }); ok('alert: none for the bot trap', r.status === 400 && (await mails(0)).length === 0);
+        r = await post({ ...good, name: '' }); ok('alert: none for a refused message', r.status === 422 && (await mails(0)).length === 0);
+        r = await post({ ...good, email: 'josé@example.com' }); got = await mails(1); ok('alert: an address mail servers refuse is not a Reply-To', got.length === 1 && !/^Reply-To:/im.test(decode(got[0].raw).head), got[0] && decode(got[0].raw).head);
+
+        const kept = async () => (await sql('SELECT COUNT(*) n FROM company_website_contact_messages WHERE company_id = ?', [A]))[0].n;
+        let had1 = await kept();
+        await sql('UPDATE email_configs SET port = 1 WHERE company_id = ?', [A]);
+        r = await post(good); ok('mail server down: the form still answers 201 and the message is saved', r.status === 201 && (await kept()) === had1 + 1 && (await mails(0)).length === 0, r);
+        const sockets = []; const silent = net.createServer((s) => { sockets.push(s); s.on('error', () => {}); }); // answers nothing, ever
+        await new Promise((done) => { silent.listen(0, '127.0.0.1', done); });
+        await sql('UPDATE email_configs SET port = ? WHERE company_id = ?', [silent.address().port, A]);
+        const t0 = Date.now(); r = await post(good); const took = Date.now() - t0;
+        for (let i = 0; i < 40 && !sockets.length; i += 1) await wait(50);
+        ok('mail server hangs: the form does not wait for it', r.status === 201 && took < 2000 && sockets.length === 1, { took, sockets: sockets.length });
+        sockets.forEach((s) => s.destroy()); silent.close();
+        await sql('UPDATE email_configs SET port = ? WHERE company_id = ?', [mail.port, A]);
+
+        await wait(300); mail.mails.length = 0; await hits.resetKey(String(A)); had1 = await kept();
+        const flood = []; for (let i = 0; i < PER_HOUR + 3; i += 1) flood.push((await post({ ...good, name: `Flood ${i}` })).status);
+        got = (await mails(PER_HOUR)).map((x) => decode(x.raw).body);
+        ok(`flood: ${PER_HOUR + 3} messages saved, ${PER_HOUR} emails, one says it is the last`, flood.every((x) => x === 201) && (await kept()) === had1 + PER_HOUR + 3 && got.length === PER_HOUR && got.filter((x) => /show only in the admin portal/.test(x)).length === 1, { flood, n: got.length });
+        await sql("UPDATE rate_limit_hits SET reset_at_ms = 1 WHERE rl_key = ?", [`contact-alert:${A}`]);
+        await post(good); ok('flood: emails start again in the next hour', (await mails(1)).length === 1);
+        r = await call('PUT', '/contact-messages/alert-email', { email: '' }); await post(good); ok('address emptied: emails stop', r.status === 200 && (await mails(0)).length === 0, r);
+
+        // ---- a reply through Amazon SES (caught before it leaves)
+        const { SESv2Client } = require('@aws-sdk/client-sesv2');
+        const realSend = SESv2Client.prototype.send; const out = []; const domains = process.env.SES_ALLOWED_DOMAINS;
+        SESv2Client.prototype.send = async (c) => { out.push(c.input); return { MessageId: 'qa' }; };
+        Object.assign(process.env, { SES_REGION: 'ap-south-1', SES_ACCESS_KEY_ID: 'x', SES_SECRET_ACCESS_KEY: 'x', SES_REPLY_TO: 'support@eventinvit.in', SES_FROM_EMAIL: 'no-reply@eventinvit.in', SES_ALLOWED_DOMAINS: 'eventinvit.in' });
+        try {
+            r = await call('GET', `/contact-messages/${id1}/reply`);
+            ok('SES: only the no-reply sender is offered, no real mailbox', r.data.senders.length === 1 && r.data.senders[0].id === 'ses' && r.data.senders[0].no_reply === true, r.data.senders);
+            r = await reply({ from }); ok('SES: the real mailbox is refused', r.status === 400 && out.length === 0, r);
+            r = await reply({ from: 'ses' }); ok('SES: reply has no Reply-To, not SES_REPLY_TO either', r.status === 201 && out.length === 1 && out[0].ReplyToAddresses === undefined && /please do not reply/.test(out[0].Content.Simple.Body.Html.Data), out);
+            await require('../src/services/emailSender.service').sendDirect({ to: 'x@example.com', subject: 'x', body: 'x' });
+            ok('SES: other emails keep SES_REPLY_TO', out[1].ReplyToAddresses?.[0] === 'support@eventinvit.in', out[1]);
+        } finally {
+            SESv2Client.prototype.send = realSend;
+            for (const k of ['SES_REGION', 'SES_ACCESS_KEY_ID', 'SES_SECRET_ACCESS_KEY', 'SES_REPLY_TO', 'SES_FROM_EMAIL']) process.env[k] = '';
+            process.env.SES_ALLOWED_DOMAINS = domains || '';
+        }
 
         // ---- rate limit
         let last; for (let i = 0; i < 11; i += 1) last = await post({ ...good, name: '' }, HOST_A, '10.8.8.8');

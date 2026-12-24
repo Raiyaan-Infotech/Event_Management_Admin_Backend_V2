@@ -57,9 +57,7 @@ const has = (body, f) => Object.prototype.hasOwnProperty.call(body, f);
 const bool = (v) => v === true || v === 1 || v === '1' || v === 'true';
 const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
-const dropFile = (url, companyId) => (url
-    ? mediaService.deleteByUrl(url, companyId || 1).catch(() => null)
-    : Promise.resolve());
+const { dropEventFiles } = require('./eventFile.service');
 
 const categoryCache = new TtlCache(60 * 1000);
 const categories = () => categoryCache.wrap('all', async () => {
@@ -419,9 +417,9 @@ const update = async (clientId, id, body = {}) => {
 
 const remove = async (clientId, id) => {
     const row = await resolveRow(clientId, id);
-    const { photo_url: photo, company_id: companyId } = row;
+    const { photo_url: photo, company_id: companyId, event_id: eventId } = row;
     await row.destroy();
-    await dropFile(photo, companyId);
+    await dropEventFiles(photo, { eventId, companyId });
     return { removed: true };
 };
 
@@ -446,9 +444,7 @@ const reorder = async (clientId, eventId, body = {}) => {
 /** A deleted event's place photos leave storage, then its rows go. */
 const purgeEvent = async (eventId) => {
     const rows = await EventNearbyPlace.findAll({ where: { event_id: eventId }, attributes: ['photo_url', 'company_id'], raw: true });
-    for (let i = 0; i < rows.length; i += 5) {
-        await Promise.all(rows.slice(i, i + 5).map((r) => dropFile(r.photo_url, r.company_id)));
-    }
+    await dropEventFiles(rows.map((r) => r.photo_url), { eventId, companyId: rows[0]?.company_id, eventDeleted: true });
     await EventNearbyPlace.destroy({ where: { event_id: eventId } });
 };
 

@@ -95,6 +95,9 @@ module.exports = (sequelize) => {
          * is no scheduled job in this system that reliably runs.
          */
         trusted_until: { type: DataTypes.DATE, allowNull: true },
+
+        /** Opened without a real code (OTP_ACCEPT_ANY): gets no organizer access. services/mobileProof.service.js. */
+        mobile_unproved: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     }, {
         tableName: 'client_sessions',
         timestamps: true,

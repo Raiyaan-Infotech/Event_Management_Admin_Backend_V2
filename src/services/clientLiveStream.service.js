@@ -3,6 +3,7 @@ const {
 } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 
 const { Op } = Sequelize;
 
@@ -126,11 +127,6 @@ const resolveEventForView = async (clientId, rawId) => {
     if (!membership) throw ApiError.notFound('That event is not on your account.');
     return { event, isOwner: false };
 };
-
-/** Stored files a change drops — removed from storage, best effort. */
-const dropFile = (url, companyId) => (url
-    ? mediaService.deleteByUrl(url, companyId || 1).catch(() => null)
-    : Promise.resolve());
 
 /** The event's own days; a stream's date may not be after the last one. */
 const eventRange = (event) => ({
@@ -317,10 +313,7 @@ const removeType = async (clientId, typeId) => {
     const eventId = row.event_id;
     if (streams.length) await EventLiveStream.destroy({ where: { type_id: row.id } });
     await row.destroy();
-    const covers = streams.filter((s) => s.cover_image);
-    for (let i = 0; i < covers.length; i += 5) {
-        await Promise.all(covers.slice(i, i + 5).map((s) => dropFile(s.cover_image, s.company_id)));
-    }
+    await dropEventFiles(streams.map((s) => s.cover_image), { eventId, companyId: streams[0]?.company_id });
     return { removed: true, streams_removed: streams.length, types: await typesFor(eventId) };
 };
 
@@ -598,9 +591,12 @@ const share = async (clientId, streamId) => {
     return { sent };
 };
 
+const COVER_MESSAGE = 'Please upload the cover image again.';
+
 const create = async (clientId, eventId, body = {}) => {
     const event = await resolveEvent(clientId, eventId);
     const data = normalise(body);
+    await assertEventFile(data.cover_image, event, { message: COVER_MESSAGE });
     assertInEvent(event, data.stream_date);
     const typeId = await requireType(event.id, body.type_id);
     if (!has(data, 'visibility')) {
@@ -625,6 +621,7 @@ const create = async (clientId, eventId, body = {}) => {
 const update = async (clientId, streamId, body = {}) => {
     const row = await resolveStream(clientId, streamId);
     const data = normalise(body, row);
+    await assertEventFile(data.cover_image, { ...row.toJSON(), id: row.event_id }, { current: row.cover_image, message: COVER_MESSAGE });
     if (data.stream_date) {
         const event = await Event.findByPk(row.event_id, { attributes: ['start_date', 'end_date'] });
         assertInEvent(event, data.stream_date);
@@ -635,7 +632,7 @@ const update = async (clientId, streamId, body = {}) => {
     const wentLive = data.status === 'live' && row.status !== 'live';
     if (data.status && data.status !== row.status) Object.assign(data, stampsFor(data.status, row));
     await row.update(data);
-    if (oldCover) await dropFile(oldCover, row.company_id);
+    if (oldCover) await dropEventFiles(oldCover, { eventId: row.event_id, companyId: row.company_id });
     if (wentLive) await notifyParticipants(row, 'live_stream_live');
     return withType(row);
 };
@@ -677,9 +674,9 @@ const duplicate = async (clientId, streamId) => {
 
 const remove = async (clientId, streamId) => {
     const row = await resolveStream(clientId, streamId);
-    const { cover_image: cover, company_id: companyId } = row;
+    const { cover_image: cover, company_id: companyId, event_id: eventId } = row;
     await row.destroy();
-    if (cover) await dropFile(cover, companyId);
+    await dropEventFiles(cover, { eventId, companyId });
     return { removed: true };
 };
 
@@ -701,10 +698,7 @@ const purgeEvent = async (eventId) => {
     const streams = await EventLiveStream.findAll({
         where: { event_id: eventId }, attributes: ['cover_image', 'company_id'], raw: true,
     });
-    const files = streams.filter((r) => r.cover_image);
-    for (let i = 0; i < files.length; i += 5) {
-        await Promise.all(files.slice(i, i + 5).map((r) => dropFile(r.cover_image, r.company_id)));
-    }
+    await dropEventFiles(streams.map((r) => r.cover_image), { eventId, companyId: streams[0]?.company_id, eventDeleted: true });
     await EventLiveStream.destroy({ where: { event_id: eventId } });
     await EventLiveStreamType.destroy({ where: { event_id: eventId } });
 };

@@ -10,6 +10,7 @@ const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
 const notifications = require('./clientNotification.service');
 const notificationTrigger = require('./notificationTrigger.service');
+const { shownMobile, isUnverified, withoutUnverifiedMobile } = require('../utils/participantMobile');
 const guests = require('./clientGuest.service');
 const {
     RSVP_STATUSES,
@@ -96,6 +97,8 @@ const present = (guest) => {
     return {
         ...plain,
         full_name: plain.name,
+        mobile: shownMobile(plain),
+        mobile_unverified: isUnverified(plain),
         is_imported: plain.invite_source === 'import',
         // Joined through the app (scanned + verified) vs added by the host.
         // A boolean, never the id — the id names another person's account.
@@ -201,6 +204,7 @@ const listParticipants = async (clientId, query = {}) => {
             { name: { [Op.like]: `%${search}%` } },
             { email: { [Op.like]: `%${search}%` } },
             { mobile: { [Op.like]: `%${search}%` } },
+            { unverified_mobile: { [Op.like]: `%${search}%` } },
             { relationship: { [Op.like]: `%${search}%` } },
         ];
     }
@@ -384,9 +388,10 @@ const createParticipant = async (clientId, companyId, body = {}) => {
     return getParticipantById(clientId, guest.id);
 };
 
-const updateParticipant = async (clientId, id, body = {}) => {
+const updateParticipant = async (clientId, id, input = {}) => {
     const guest = await EventParticipant.findOne({ where: { id: Number(id) || 0, website_client_id: clientId } });
     if (!guest) return null;
+    const body = withoutUnverifiedMobile(guest, input);
 
     const person = await normalisePerson(clientId, body, { partial: true, existing: guest.toJSON(), withGroup: false, checkMobileCountry: true });
     const attendance = normaliseAttendance(body, { existing: guest.toJSON() });

@@ -88,8 +88,8 @@ const refused = async (fn) => {
         ok('custom: title required', /mandatory/.test(await refused(() => social.create(host, event.id, { ...custom, title: '' })) || ''));
         ok('custom: link required', /mandatory/.test(await refused(() => social.create(host, event.id, { ...custom, url: '' })) || ''));
         ok('participant cannot add', !!(await refused(() => social.create(guest, event.id, custom))));
-        const c1 = await social.create(host, event.id, { ...custom, icon_url: '/uploads/test/site.png' });
-        ok('custom added, last, with its icon', !c1.is_preset && c1.platform_name === 'Our Website' && c1.icon_url === '/uploads/test/site.png');
+        const c1 = await social.create(host, event.id, { ...custom, icon_url: `/uploads/event-social-links/${event.id}/site.png` });
+        ok('custom added, last, with its icon', !c1.is_preset && c1.platform_name === 'Our Website' && c1.icon_url === `/uploads/event-social-links/${event.id}/site.png`);
         const c2 = await social.create(host, event.id, { ...custom, title: 'Venue map', platform_name: 'Venue Location', position: 1 });
         const afterPos = (await social.list(host, event.id)).links;
         ok('Display Order 1 puts it first', afterPos[0].id === c2.id, afterPos.map((l) => l.id).join(','));

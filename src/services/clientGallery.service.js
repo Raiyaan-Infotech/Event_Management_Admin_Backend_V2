@@ -1,9 +1,10 @@
 const {
-    Sequelize, EventGalleryItem, EventGalleryCategory, EventGalleryAlbum, Event, EventParticipant, WebsiteClient, EventWish, EventWishComment, SubscriptionPlan,
+    Sequelize, EventGalleryItem, EventGalleryCategory, Event, EventParticipant, WebsiteClient, EventWish, EventWishComment, SubscriptionPlan,
 } = require('../models');
 const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 const { processVideo, videoPoster, videoInfo, addMusic, trimVideo } = require('../utils/videoProcess');
 const subscriptionPlanService = require('./subscriptionPlan.service');
 const notificationTrigger = require('./notificationTrigger.service');
@@ -266,20 +267,10 @@ const videosUsedFor = async (eventId) => {
 };
 
 /**
- * Remove a stored file by its URL — never throws, a missing file is not an
- * error. See mediaService.deleteByUrl for why the URL (not a path) is used.
+ * Remove stored files of [row]'s event that nothing shows any more — never throws. Call it once the
+ * row itself is saved or gone (see eventFile.service).
  */
-const dropFile = (url, companyId) => (url
-    ? mediaService.deleteByUrl(url, companyId || 1).catch(() => false)
-    : Promise.resolve(false));
-
-/** Run [fn] over [list] a few at a time — prod is slow per call, never one by one. */
-const inBatches = async (list, size, fn) => {
-    for (let i = 0; i < list.length; i += size) {
-        // eslint-disable-next-line no-await-in-loop
-        await Promise.all(list.slice(i, i + size).map(fn));
-    }
-};
+const dropFiles = (row, ...urls) => dropEventFiles(urls, { eventId: row.event_id, companyId: row.company_id });
 
 /**
  * An event was deleted: remove its gallery — every photo / video file, video
@@ -299,7 +290,10 @@ const purgeEvent = async (eventId) => {
         ]),
         ...categories.filter((c) => c.cover_image).map((c) => [c.cover_image, c.company_id]),
     ];
-    await inBatches(files, 5, ([url, companyId]) => dropFile(url, companyId));
+    for (const companyId of new Set(files.map((f) => f[1]))) {
+        // eslint-disable-next-line no-await-in-loop
+        await dropEventFiles(files.filter((f) => f[1] === companyId).map((f) => f[0]), { eventId, companyId, eventDeleted: true });
+    }
     await EventGalleryItem.destroy({ where: { event_id: eventId }, force: true });
     await EventGalleryCategory.destroy({ where: { event_id: eventId }, force: true });
     return { files: files.length };
@@ -510,6 +504,8 @@ const placeCategory = async (eventId, categoryId, rawPosition) => {
 const hasPosition = (body) =>
     body.position !== undefined && body.position !== null && body.position !== '';
 
+const COVER_MESSAGE = 'Please upload the cover image again.';
+
 const createCategory = async (clientId, eventId, body = {}) => {
     const event = await resolveEvent(clientId, eventId);
 
@@ -521,6 +517,8 @@ const createCategory = async (clientId, eventId, body = {}) => {
         attributes: ['id'],
     });
     if (clash) throw ApiError.conflict(`"${name}" is already a category on this event.`);
+    const cover = cleanText(body.cover_image, 500);
+    await assertEventFile(cover, event, { message: COVER_MESSAGE });
 
     const last = await EventGalleryCategory.max('sort_order', { where: { event_id: event.id } });
 
@@ -529,7 +527,7 @@ const createCategory = async (clientId, eventId, body = {}) => {
         website_client_id: clientId,
         name,
         description: cleanText(body.description, 200),
-        cover_image: cleanText(body.cover_image, 500),
+        cover_image: cover,
         icon: typeof body.icon === 'string' ? body.icon.slice(0, 100) : null,
         folder_type: folderTypeOf(body.folder_type),
         notes: cleanText(body.notes, 500),
@@ -579,11 +577,12 @@ const updateCategory = async (clientId, categoryId, body = {}) => {
     let oldCover = null;
     if (body.cover_image !== undefined) {
         const next = cleanText(body.cover_image, 500);
+        await assertEventFile(next, { ...row.toJSON(), id: row.event_id }, { current: row.cover_image, message: COVER_MESSAGE });
         if (row.cover_image && row.cover_image !== next) oldCover = row.cover_image;
         row.cover_image = next;
     }
     await row.save();
-    if (oldCover) await dropFile(oldCover, row.company_id);
+    if (oldCover) await dropFiles(row, oldCover);
 
     // The default always leads, so it has no position to change.
     if (hasPosition(body) && !isDefault) {
@@ -645,7 +644,7 @@ const removeCategory = async (clientId, categoryId) => {
     const cover = row.cover_image;
     await row.destroy({ force: true });
     // Its photos moved; its own cover image belongs to nothing now.
-    if (cover) await dropFile(cover, row.company_id);
+    if (cover) await dropFiles(row, cover);
 
     return { removed: true, categories: await listCategories(clientId, eventId) };
 };
@@ -976,8 +975,7 @@ const uploadItem = async (clientId, eventId, file, body = {}, short = null) => {
         }) + (isImage ? 0 : await EventWish.count({ where: { event_id: event.id, post_type: 'video' } }));
         if (upToMe > countLimit) {
             await item.destroy({ force: true });
-            await dropFile(stored.url, item.company_id);
-            if (thumbnailUrl) await dropFile(thumbnailUrl, item.company_id);
+            await dropFiles(item, stored.url, thumbnailUrl);
             throw ApiError.badRequest(
                 `This event has reached its limit of ${countLimit} ${isImage ? 'image' : 'video'}${countLimit === 1 ? '' : 's'}. Please upgrade your plan to add more.`
             );
@@ -1003,31 +1001,17 @@ const uploadItem = async (clientId, eventId, file, body = {}, short = null) => {
  *
  * A HARD delete on purpose. A soft-deleted row whose S3 object is already gone
  * is a row that can be "restored" into a broken image, and the bytes are freed
- * either way, so there is nothing for the row to still represent. The file is
- * deleted first: an orphaned object nobody can reach is a worse outcome than a
- * row briefly outliving its file.
+ * either way, so there is nothing for the row to still represent. The row goes
+ * first, so that the check "does anything still show this file" does not find it.
  *
  * Host only — `website_client_id` is the owner, so a participant cannot delete
  * somebody else's photos.
  */
 /**
- * The stored file + thumbnail of a row about to be deleted — unless another row
- * (a Copy to Folder copy) still uses the same file.
+ * The stored file + thumbnail of a DELETED row — each unless another row still shows it: a copy
+ * (Copy to Folder) shares the file, an album's cover can be it too (2026-11-12).
  */
-const dropItemFiles = async (item) => {
-    // A copy shares the file; an album's cover can be this photo's file too ("Use as Cover", or the
-    // first slide picked as cover) - deleting it would break that album's cover (2026-11-12).
-    const [shared, asCover] = await Promise.all([
-        EventGalleryItem.count({ where: { url: item.url, id: { [Op.ne]: item.id } } }),
-        EventGalleryAlbum.count({ where: { cover_image: item.url } }),
-    ]);
-    if (shared || asCover) return;
-    await dropFile(item.url, item.company_id);
-    // Its own thumbnail / poster (older photo rows have none, or the same URL).
-    if (item.thumbnail_url && item.thumbnail_url !== item.url) {
-        await dropFile(item.thumbnail_url, item.company_id);
-    }
-};
+const dropItemFiles = (item) => dropFiles(item, item.url, item.thumbnail_url);
 
 /**
  * Bulk Actions on selected media (Gallery web design, 2026-11-04):
@@ -1046,7 +1030,7 @@ const bulk = async (clientId, eventId, body = {}) => {
     if (!items.length) throw ApiError.notFound('Those files were not found.');
 
     if (action === 'delete') {
-        for (const it of items) { await dropItemFiles(it); await it.destroy({ force: true }); }
+        for (const it of items) { await it.destroy({ force: true }); await dropItemFiles(it); }
         return { action, affected: items.length, skipped: 0, usage: await getUsage(clientId, event.id) };
     }
     if (action !== 'move' && action !== 'copy') throw ApiError.badRequest('Unknown bulk action.');
@@ -1090,8 +1074,8 @@ const removeItem = async (clientId, itemId) => {
     if (!item) throw ApiError.notFound('That gallery item was not found.');
 
     const eventId = item.event_id;
-    await dropItemFiles(item);
     await item.destroy({ force: true });
+    await dropItemFiles(item);
 
     return { removed: true, usage: await getUsage(clientId, eventId) };
 };
@@ -1162,7 +1146,7 @@ const replaceCover = async (clientId, itemId, file) => {
     const old = item.thumbnail_url;
     item.thumbnail_url = url;
     await item.save();
-    if (old && old !== url && old !== item.url) await dropFile(old, item.company_id);
+    if (old && old !== url && old !== item.url) await dropFiles(item, old);
 
     return { item: present(item) };
 };

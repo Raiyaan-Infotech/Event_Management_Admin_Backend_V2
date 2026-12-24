@@ -5,6 +5,7 @@ const {
 } = require('../utils/jwt');
 const { WebsiteClient } = require('../models');
 const sessionService = require('../services/clientSession.service');
+const { isProductionLike } = require('../utils/env');
 
 /**
  * Authenticates a **website client** — someone who signed up on a tenant public
@@ -23,11 +24,11 @@ const COOKIE_DEVICE_TRUST = 'website_client_device_trust';
 
 const cookieOptions = (maxAge) => ({
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isProductionLike(),
     // The portal is on a different origin from the API, so a cross-site cookie
     // needs SameSite=None in production. 'lax' locally, where both are
     // localhost and 'none' would require HTTPS.
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    sameSite: isProductionLike() ? 'none' : 'lax',
     maxAge,
 });
 
@@ -130,11 +131,14 @@ const isWebsiteClientAuthenticated = async (req, res, next) => {
               every request (cached a minute) — a number taken off every event
               loses access within that minute.
             */
-            const cp = await contactPersonCached(decoded.mobile, decoded.vendorId);
+            // Tokens from before 2026-12-24 have no `full`: their code may never have been checked.
+            const cp = decoded.full ? await contactPersonCached(decoded.full, decoded.vendorId) : null;
             if (!cp) {
                 return res.status(401).json({
                     success: false,
-                    message: 'You are no longer the contact person of an event.',
+                    message: decoded.full
+                        ? 'You are no longer the contact person of an event.'
+                        : 'Please sign in again with the code sent to your mobile number.',
                 });
             }
             req.clientSession = null;
@@ -205,6 +209,8 @@ const isWebsiteClientAuthenticated = async (req, res, next) => {
             sessionService.touchSession(session).catch(() => {});
         }
 
+        // No organizer access from a sign-in that checked no real code (services/mobileProof.service.js).
+        client.unprovedSession = !session || Boolean(session.mobile_unproved);
         req.clientSession = session;
         req.sessionJti = decoded.sid ?? null;
         req.websiteClient = client;

@@ -1,5 +1,6 @@
 const { verifyAccessToken, verifyRefreshToken, generateVendorAccessToken } = require('../utils/jwt');
 const { Vendor } = require('../models');
+const { isProductionLike } = require('../utils/env');
 
 const isVendorAuthenticated = async (req, res, next) => {
     try {
@@ -19,8 +20,8 @@ const isVendorAuthenticated = async (req, res, next) => {
                 const newAccessToken = generateVendorAccessToken({ id: refreshDecoded.id, email: refreshDecoded.email });
                 res.cookie('vendor_access_token', newAccessToken, {
                     httpOnly: true,
-                    secure: process.env.NODE_ENV === 'production',
-                    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+                    secure: isProductionLike(),
+                    sameSite: isProductionLike() ? 'none' : 'lax',
                     maxAge: 15 * 60 * 1000,
                 });
                 decoded = verifyAccessToken(newAccessToken);

@@ -5,6 +5,7 @@ const {
 } = require('../models');
 const { Op, fn, col, literal } = Sequelize;
 const ApiError = require('../utils/apiError');
+const { escapeHtml } = require('../utils/escapeHtml');
 const notifications = require('./clientNotification.service');
 const pushSender = require('./pushSender.service');
 
@@ -174,8 +175,11 @@ const fmtTime = (value) => {
  * An UNKNOWN token is left exactly as typed rather than blanked. A stray
  * `{note}` reaching a guest is a visible mistake somebody fixes; silently
  * deleting it produces a sentence with a hole in it that reads as finished.
+ *
+ * `html`: an email body is HTML, so a guest's name in it is escaped. WhatsApp, push and
+ * subjects are plain text and are not.
  */
-function render(text, { guest, event, hostName }) {
+function render(text, { guest, event, hostName }, { html = false } = {}) {
     if (!text) return '';
     const values = {
         first_name: guest?.first_name || (guest?.name || '').split(' ')[0] || '',
@@ -192,7 +196,7 @@ function render(text, { guest, event, hostName }) {
     };
     return String(text).replace(/\{\{?\s*([a-z_]+)\s*\}?\}/gi, (whole, token) => {
         const key = token.toLowerCase();
-        return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : whole;
+        return Object.prototype.hasOwnProperty.call(values, key) ? (html ? escapeHtml(values[key]) : values[key]) : whole;
     });
 }
 
@@ -614,7 +618,7 @@ const previewAudience = async (client, body = {}) => {
         */
         preview: {
             subject: render(body.subject, { guest: sample, event, hostName }),
-            body: render(body.body, { guest: sample, event, hostName }),
+            body: render(body.body, { guest: sample, event, hostName }, { html: channel === 'email' }),
             rendered_for: sample ? { id: sample.id, name: sample.name } : null,
         },
         channels: await channelState(),
@@ -1043,7 +1047,7 @@ const sendTest = async (client, body = {}) => {
         destination,
         preview: {
             subject: render(body.subject, { guest: null, event, hostName: client.name }),
-            body: render(body.body, { guest: null, event, hostName: client.name }),
+            body: render(body.body, { guest: null, event, hostName: client.name }, { html: channel === 'email' }),
         },
         /*
           A test cannot be delivered either, and says so plainly instead of
@@ -1265,7 +1269,7 @@ const getCampaign = async (client, id) => {
             guest: deliveries[0]?.participant,
             event: campaign.event,
             hostName: client.name,
-        }),
+        }, { html: campaign.channel === 'email' }),
         recipients: deliveries.map((d) => ({
             id: d.id,
             status: d.status,

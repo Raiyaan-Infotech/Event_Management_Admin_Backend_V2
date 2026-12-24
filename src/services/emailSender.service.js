@@ -3,6 +3,7 @@ const { EmailConfig, EmailTemplate, Setting } = require("../models");
 const logger = require("../utils/logger");
 const ApiError = require("../utils/apiError");
 const { wrapWithBaseTemplate } = require("../utils/baseEmailTemplate");
+const { escapeHtml } = require("../utils/escapeHtml");
 const sesMailer = require("./sesMailer.service");
 
 /*
@@ -65,14 +66,16 @@ const createTransporter = (config) => {
   }
 };
 
-const replaceVariables = (text, variables = {}) => {
-  let result = text;
-  for (const [key, value] of Object.entries(variables)) {
-    const regex = new RegExp(`{{${key}}}`, "g");
-    result = result.replace(regex, value || "");
-  }
-  return result;
-};
+/**
+ * `html`: for the body. A name, address or setting is text, so it is escaped there; a subject
+ * is plain. One pass, so a value that itself holds {{otp_code}} is not filled in.
+ */
+const replaceVariables = (text, variables = {}, { html = false } = {}) =>
+  String(text ?? "").replace(/{{([^{}]+)}}/g, (whole, key) => {
+    if (!Object.prototype.hasOwnProperty.call(variables, key)) return whole;
+    const value = String(variables[key] || "");
+    return html ? escapeHtml(value) : value;
+  });
 
 const buildFullBody = async (template, options = {}) => {
   const companyId = options.companyId ?? template.company_id ?? undefined;
@@ -191,7 +194,7 @@ const sendEmail = async (templateSlug, options = {}) => {
     const allVariables = { ...defaultVariables, ...variables };
 
     const subject = replaceVariables(template.subject, allVariables);
-    const body = replaceVariables(fullBody, allVariables);
+    const body = replaceVariables(fullBody, allVariables, { html: true });
 
     const result = config.driver === "ses"
       ? await sesMailer.send({ to, subject, html: body })
@@ -230,14 +233,14 @@ const sendEmail = async (templateSlug, options = {}) => {
 
 const sendDirect = async (options = {}) => {
   try {
-    const { to, subject, body, configId, companyId = undefined, fromName, replyTo, fromAddress, attachments } = options;
+    const { to, subject, body, configId, companyId = undefined, fromName, replyTo, noReplyTo, fromAddress, attachments } = options;
 
     if (!to || !subject || !body) {
       throw ApiError.badRequest("to, subject, and body are required");
     }
 
     if (useSes(configId)) {
-      const r = await sesMailer.send({ to, subject, html: body, fromName, replyTo, fromAddress, attachments });
+      const r = await sesMailer.send({ to, subject, html: body, fromName, replyTo, noReplyTo, fromAddress, attachments });
       return { success: true, messageId: r.messageId, provider: "ses" };
     }
 
@@ -261,7 +264,7 @@ const sendDirect = async (options = {}) => {
       to: Array.isArray(to) ? to.join(", ") : to,
       subject,
       html: body,
-      ...(replyTo ? { replyTo } : {}),
+      ...(replyTo && !noReplyTo ? { replyTo } : {}),
       // [{ filename, content (Buffer), contentType }]
       ...(attachments?.length ? { attachments } : {}),
     };
@@ -348,7 +351,7 @@ const testConfig = async (configId, testEmail, templateId = null, companyId = un
 
         // Replace variables in subject and body
         subject = replaceVariables(template.subject || subject, sampleVars);
-        htmlBody = replaceVariables(fullBody, sampleVars);
+        htmlBody = replaceVariables(fullBody, sampleVars, { html: true });
 
         // Add test prefix to subject
         subject = `[TEST] ${subject}`;

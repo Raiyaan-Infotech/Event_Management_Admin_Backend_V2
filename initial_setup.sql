@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS `company_website_contact_messages` (
   `subject` varchar(255) DEFAULT NULL,
   `message` text NOT NULL,
   `status` varchar(50) NOT NULL DEFAULT 'new',
+  `opened_at` datetime DEFAULT NULL COMMENT 'First time staff opened it; clears the bell',
   `assigned_to` int DEFAULT NULL,
   `metadata_json` json DEFAULT NULL,
   `is_active` tinyint DEFAULT '1',
@@ -360,6 +361,16 @@ CREATE TABLE IF NOT EXISTS `contact_message_events` (
   CONSTRAINT `fk_contact_event_message` FOREIGN KEY (`contact_message_id`) REFERENCES `company_website_contact_messages` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
   CONSTRAINT `fk_contact_event_follow_up` FOREIGN KEY (`follow_up_id`) REFERENCES `contact_follow_ups` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Activity timeline of a contact message';
+
+-- Alert address for new contact messages (sql/20261224-contact-alerts.sql)
+CREATE TABLE IF NOT EXISTS `contact_alert_settings` (
+  `company_id` int NOT NULL,
+  `email` varchar(190) DEFAULT NULL COMMENT 'Gets an email for each new contact message; NULL = no email',
+  `updated_by` int DEFAULT NULL COMMENT 'users.id',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`company_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Where new contact messages are announced by email';
 
 -- Table structure for `company_website_contact_settings`
 CREATE TABLE IF NOT EXISTS `company_website_contact_settings` (
@@ -1603,6 +1614,7 @@ CREATE TABLE IF NOT EXISTS `event_participants` (
   `email` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `dial_code` varchar(8) COLLATE utf8mb4_unicode_ci DEFAULT '+91',
   `mobile` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `unverified_mobile` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Typed on the join form, never proven: for the organizer to read, never to match on',
   `whatsapp` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Often differs from mobile',
   `company` varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `table_number` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Merge field {table_number}',
@@ -2913,6 +2925,9 @@ CREATE TABLE IF NOT EXISTS `website_clients` (
   `otp_hash` varchar(255) DEFAULT NULL,
   `otp_expires_at` datetime DEFAULT NULL,
   `otp_attempts` tinyint NOT NULL DEFAULT '0',
+  `otp_sent_to` varchar(60) DEFAULT NULL COMMENT 'Number the live otp_hash was sent to, tied to that hash',
+  `mobile_proved` varchar(20) DEFAULT NULL COMMENT 'Full number (+91...) a code really proved; counts only while it equals dial_code + mobile',
+  `mobile_proved_at` datetime DEFAULT NULL,
   `is_active` tinyint NOT NULL DEFAULT '1',
   `last_login_at` datetime DEFAULT NULL,
   `created_by` int DEFAULT NULL,
@@ -10250,6 +10265,7 @@ CREATE TABLE IF NOT EXISTS `client_sessions` (
   `revoked_at` datetime DEFAULT NULL COMMENT 'Revoked, not deleted: "signed out at 14:02" is the only question anybody asks of a session that is gone',
   `revoked_reason` varchar(40) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'logout / revoked / revoked_all / password_change / rotated',
   `trusted_until` datetime DEFAULT NULL COMMENT '"Trust this device for 30 days" — a date, not a flag, so it expires on its own; no scheduled job here could ever turn a flag back off',
+  `mobile_unproved` tinyint(1) NOT NULL DEFAULT 0 COMMENT '1 = opened without a real code: no organizer access',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -10482,6 +10498,68 @@ CREATE TABLE IF NOT EXISTS `client_email_login_codes` (
   PRIMARY KEY (`website_client_id`),
   CONSTRAINT `fk_email_login_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending email login codes (mobile app)';
+
+-- Pending email codes for joining a public event (2026-12-24, src/database/ensureEventJoinEmail.js).
+CREATE TABLE IF NOT EXISTS `event_join_email_codes` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `event_id` int unsigned NOT NULL,
+  `email` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `code_hash` varchar(100) DEFAULT NULL COMMENT 'bcrypt; NULL = no live code',
+  `expires_at` datetime DEFAULT NULL,
+  `attempts` tinyint unsigned NOT NULL DEFAULT 0,
+  `last_sent_at` datetime DEFAULT NULL,
+  `ticket_hash` char(64) DEFAULT NULL COMMENT 'sha256; given for the right code, asked for by Confirm',
+  `ticket_expires_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_join_email_event_address` (`event_id`,`email`),
+  KEY `idx_join_email_updated` (`updated_at`),
+  CONSTRAINT `fk_join_email_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending email codes for joining an event (mobile app)';
+
+-- Invitation send requests already taken (2026-12-24, src/database/ensureInvitationSendRequests.js).
+CREATE TABLE IF NOT EXISTS `invitation_send_requests` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `website_client_id` int unsigned NOT NULL,
+  `request_hash` char(64) NOT NULL COMMENT 'sha256 of the request key, or of content + guests when there is none',
+  `content_hash` char(64) NOT NULL COMMENT 'sha256; the same key with other content is refused',
+  `batch_key` varchar(40) NOT NULL COMMENT 'invitation_sends.batch_key of the send it made',
+  `picked` int unsigned NOT NULL DEFAULT 0 COMMENT 'Guests chosen, for the skipped count',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_invitation_send_request` (`website_client_id`,`request_hash`),
+  CONSTRAINT `fk_invitation_request_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Send requests already taken, kept 30 days';
+
+-- Pending codes for changing or confirming a mobile (2026-12-24, src/database/ensureMobileProof.js).
+CREATE TABLE IF NOT EXISTS `client_mobile_codes` (
+  `website_client_id` int unsigned NOT NULL,
+  `dial_code` varchar(8) NOT NULL,
+  `mobile` varchar(20) NOT NULL COMMENT 'The number asked for (national digits); the account changes only after the right code',
+  `code_hash` varchar(100) DEFAULT NULL COMMENT 'bcrypt; NULL = no live code',
+  `expires_at` datetime DEFAULT NULL,
+  `attempts` tinyint unsigned NOT NULL DEFAULT 0,
+  `last_sent_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`website_client_id`),
+  CONSTRAINT `fk_mobile_code_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending codes for changing or confirming a mobile number';
+
+-- Pending codes for deleting an account (2026-12-24, src/database/ensureAccountDeletion.js).
+CREATE TABLE IF NOT EXISTS `client_deletion_codes` (
+  `website_client_id` int unsigned NOT NULL,
+  `sent_to` varchar(255) NOT NULL COMMENT 'mobile:+91... or email:..., the address the code went to; it must still be the account''s own',
+  `code_hash` varchar(100) DEFAULT NULL COMMENT 'bcrypt; NULL = no live code',
+  `expires_at` datetime DEFAULT NULL,
+  `attempts` tinyint unsigned NOT NULL DEFAULT 0,
+  `last_sent_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`website_client_id`),
+  CONSTRAINT `fk_deletion_code_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending codes for deleting an account';
 
 -- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
 -- A fresh database has nothing to reset, so the marker is written here too.

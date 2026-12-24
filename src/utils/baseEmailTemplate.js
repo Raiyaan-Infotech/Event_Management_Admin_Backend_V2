@@ -20,11 +20,13 @@ const wrapWithBaseTemplate = (content, options = {}) => {
     year = new Date().getFullYear(),
     // A monitored Reply-To (support@, accounts@ ...) invites replies; a no-reply one keeps the "do not reply" line.
     replyTo = '',
+    // Said instead of that line when answers go to somebody else (HTML-safe text).
+    replyNote = '',
   } = options;
   const reply = String(replyTo || '').trim();
-  const footerLine = reply && !/no-?reply/i.test(reply.split('@')[0])
+  const footerLine = replyNote || (reply && !/no-?reply/i.test(reply.split('@')[0])
     ? `Questions? Just reply to this email or write to <a href="mailto:${reply}">${reply}</a>.`
-    : `This is an automated email from ${appName}. Please do not reply to this message &mdash; replies are not monitored.`;
+    : `This is an automated email from ${appName}. Please do not reply to this message &mdash; replies are not monitored.`);
 
   return `<!DOCTYPE html>
 <html lang="en">

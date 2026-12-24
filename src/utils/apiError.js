@@ -16,6 +16,12 @@ class ApiError extends Error {
     Error.captureStackTrace(this, this.constructor);
   }
 
+  /** Extra fields for the answer beside `message`, e.g. { code: 'mobile_wait', retry_after: 40 }. */
+  with(details) {
+    this.details = details;
+    return this;
+  }
+
   static badRequest(message = 'Bad request', errors = null) {
     return new ApiError(message, 400, errors);
   }

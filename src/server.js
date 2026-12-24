@@ -1,5 +1,8 @@
 require('dotenv').config();  // ← MUST be first
 
+require('./utils/env').warnAtStart();
+require('./services/reviewLogin.service').warnAtStart();
+
 const app = require('./app');
 const http = require('http');
 
@@ -23,12 +26,27 @@ async function startServer() {
     // Contact Messages tables (2026-12-23). Awaited: the public form and the admin list read them.
     await require('./database/ensureContactMessages').ensureContactMessages().catch((e) =>
       console.error('Contact messages schema check failed:', e.message));
+    // Contact alerts: opened_at + alert address (2026-12-24). Awaited: the message list reads the column.
+    await require('./database/ensureContactAlerts').ensureContactAlerts().catch((e) =>
+      console.error('Contact alerts schema check failed:', e.message));
     // Email login codes table + its email template (2026-12-23). Awaited: the login reads the table.
     await require('./database/ensureEmailLogin').ensureEmailLogin().catch((e) =>
       console.error('Email login schema check failed:', e.message));
+    // Joining a public event by email code (2026-12-24). Awaited: the participant model reads its column.
+    await require('./database/ensureEventJoinEmail').ensureEventJoinEmail().catch((e) =>
+      console.error('Join by email schema check failed:', e.message));
+    // Proved mobile numbers (2026-12-24). Awaited: the client and session models read the columns.
+    await require('./database/ensureMobileProof').ensureMobileProof().catch((e) =>
+      console.error('Mobile proof schema check failed:', e.message));
+    // Codes that confirm deleting an account (2026-12-24). Awaited: the delete screens write to the table.
+    await require('./database/ensureAccountDeletion').ensureAccountDeletion().catch((e) =>
+      console.error('Account deletion schema check failed:', e.message));
     // invitation_sends.payload + template_code (2026-12-15). Awaited: the model reads them.
     await require('./database/ensureInvitationSendPayload').ensureInvitationSendPayload().catch((e) =>
       console.error('Invitation send schema check failed:', e.message));
+    // The repeat check of invitation sends (2026-12-24). Awaited: every send writes to the table.
+    await require('./database/ensureInvitationSendRequests').ensureInvitationSendRequests().catch((e) =>
+      console.error('Invitation send requests schema check failed:', e.message));
     // Per-event plans (2026-12-16): ONE-TIME reset of existing clients' account Free plan
     // (events keep their plan). Awaited so no request sees a half-done reset.
     await require('./database/ensurePerEventPlans').ensurePerEventPlans()

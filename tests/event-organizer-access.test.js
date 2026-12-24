@@ -64,8 +64,10 @@ const freeNumber = async () => {
 
     try {
         const account = async (name) => {
+            const mobile = await freeNumber();
             const c = await m.WebsiteClient.create({
-                name, dial_code: '+91', mobile: await freeNumber(), vendor_id: owner.vendor_id,
+                // Only a number proved by a code opens an event (2026-12-24).
+                name, dial_code: '+91', mobile, mobile_proved: `+91${mobile}`, vendor_id: owner.vendor_id,
                 company_id: owner.company_id ?? null, source: 'website', is_active: 1,
             });
             made.push(c.id);

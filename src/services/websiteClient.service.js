@@ -7,8 +7,13 @@ const ApiError = require('../utils/apiError');
 const logger = require('../utils/logger');
 const { OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS } = require('./websiteClientOAuth.service');
 const msg91 = require('./msg91Whatsapp.service');
-const msg91Sms = require('./msg91Sms.service');
+const mobileCode = require('./mobileCode.service');
+const { acceptAnyCode } = require('../utils/env');
+const reviewLogin = require('./reviewLogin.service');
+const { escapeHtml } = require('../utils/escapeHtml');
 const eventOrganizer = require('./eventOrganizer.service');
+const mobileProof = require('./mobileProof.service');
+const { fullNumber, sendTarget } = require('../utils/phone');
 
 const MODEL_NAME = 'WebsiteClient';
 const MODULE_SLUG = 'website_clients';
@@ -56,7 +61,7 @@ const VENDOR_INCLUDE = [
  * truthiness on the client rather than comparing against `false`.
  */
 const CLIENT_ATTRIBUTES = {
-    exclude: ['password', 'otp_hash'],
+    exclude: ['password', 'otp_hash', 'otp_sent_to'],
     include: [
         [Sequelize.literal('`WebsiteClient`.`password` IS NOT NULL'), 'has_password'],
     ],
@@ -209,6 +214,10 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
     }
 
     // The mobile is verified by the WhatsApp signup OTP above; the email is not (yet).
+    // It is PROVED (organizer access) only when the code went to exactly the number being stored.
+    const full = fullNumber(payload.dial_code, payload.mobile);
+    const proved = useSignupCode && full
+        && msg91.toWhatsAppNumber(payload.dial_code, payload.mobile) === full.replace(/\D/g, '');
     const created = await WebsiteClient.create({
         ...payload,
         vendor_id: resolvedVendorId,
@@ -219,6 +228,7 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
         source: 'website',
         email_verified: 0,
         mobile_verified: useSignupCode ? 1 : 0,
+        ...(proved ? mobileProof.provedPatch(full) : {}),
         is_active: 1,
         created_by: null,
     });
@@ -561,9 +571,7 @@ const getStats = async (companyId = undefined) => {
 // session at all — which is why they are here in the login service rather than
 // beside their similarly-named cousins.
 //
-// ⚠ THERE IS STILL NO SMS PROVIDER. The code is generated, hashed and checked
-// for real, but nothing delivers it; with OTP_ACCEPT_ANY on, any value passes.
-// See the note on `verifyLoginOtp`.
+// Delivery: mobileCode.service. With OTP_ACCEPT_ANY on, any value passes; see `verifyLoginOtp`.
 
 /** Finds the ONE active client a number belongs to, within a tenant. */
 /** The organizer's Guests-list row for this mobile on an upcoming event, invitation sent; or null. */
@@ -731,34 +739,24 @@ const contactPersonOtp = async (cp, data) => {
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const otpHash = await bcrypt.hash(code, 10);
     const [row] = await ContactPersonLogin.findOrCreate({
-        where: { vendor_id: cp.vendorId, mobile: cp.mobile },
-        defaults: { vendor_id: cp.vendorId, mobile: cp.mobile },
+        where: { vendor_id: cp.vendorId, mobile: eventOrganizer.loginKeyOf(cp.full) },
+        defaults: { vendor_id: cp.vendorId, mobile: eventOrganizer.loginKeyOf(cp.full) },
     });
     await row.update({
         otp_hash: otpHash,
         otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
         otp_attempts: 0,
     });
-    const mobileDigits = digitsOnly(data.mobile);
-    const [delivery, smsDelivery] = await Promise.all([
-        msg91.sendOtp({ dialCode: cp.dialCode, mobile: mobileDigits, code, purpose: 'login' }),
-        msg91Sms.sendOtp({ dialCode: cp.dialCode, mobile: mobileDigits, code, purpose: 'login' }),
-    ]);
-    delivery.delivered = delivery.delivered || smsDelivery.delivered;
-    if (!delivery.delivered) {
-        logger.info?.(`[OTP] login code for contact person ${cp.dialCode}${cp.mobile}: ${code} (NOT SENT — ${delivery.reason})`);
-    }
-    const echo = process.env.NODE_ENV !== 'production'
-        && (process.env.OTP_DEV_ECHO === 'true'
-            || delivery.reason === 'disabled'
-            || delivery.reason === 'not_configured');
     return {
         expires_in: OTP_TTL_SECONDS,
-        delivered: delivery.delivered,
-        ...(delivery.delivered || process.env.NODE_ENV === 'production'
-            ? {}
-            : { delivery_error: delivery.reason }),
-        ...(echo ? { dev_code: code } : {}),
+        ...(await mobileCode.sendSignInCode({
+            // To the EVENT's number, never to the digits typed: those may belong to another country.
+            ...sendTarget(cp.full),
+            code,
+            purpose: 'login',
+            forget: () => row.update({ otp_hash: null, otp_expires_at: null }),
+            neverAcceptsAny: true,
+        })),
     };
 };
 
@@ -797,6 +795,18 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         }
     }
 
+    // Google Play's reviewer has a fixed code: nothing is made or sent, only the wait starts.
+    if (await reviewLogin.isForLogin(client, data)) {
+        await client.update({
+            otp_hash: await reviewLogin.waitingHash(),
+            otp_sent_to: null,
+            otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
+            otp_attempts: 0,
+        }, { hooks: false });
+        // `delivered`: the reviewer already has the code; false makes the app say it could not be sent.
+        return { expires_in: OTP_TTL_SECONDS, delivered: true };
+    }
+
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const otpHash = await bcrypt.hash(code, 10);
 
@@ -805,64 +815,24 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     await client.update(
         {
             otp_hash: otpHash,
+            ...mobileProof.sentPatch(mobileProof.fullOf(client), otpHash),
             otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
             otp_attempts: 0,
         },
         { hooks: false }
     );
 
-    // Delivery. The hash is already stored above, so a send that fails costs a
-    // retry rather than an unverifiable code — see msg91Whatsapp.service.
-    //
-    // Both channels are tried when both are enabled — MSG91_SMS_OTP_ENABLED
-    // defaults to false, so this is a no-op (WhatsApp-only, today's behaviour)
-    // until it is explicitly turned on. SMS is what makes the code box
-    // autofill-able on Android; WhatsApp cannot be autofilled by the OS at all.
-    const mobileDigits = digitsOnly(data.mobile);
-    const [delivery, smsDelivery] = await Promise.all([
-        msg91.sendOtp({ dialCode: client.dial_code, mobile: mobileDigits, code, purpose: 'login' }),
-        msg91Sms.sendOtp({ dialCode: client.dial_code, mobile: mobileDigits, code, purpose: 'login' }),
-    ]);
-    delivery.delivered = delivery.delivered || smsDelivery.delivered;
-    // No email copy: a mobile login sends the code to the mobile only (WhatsApp / SMS).
-    // Jamal, 2026-12-03 - the login_otp email copy was removed.
-
-    if (!delivery.delivered) {
-        // Only when nothing was sent, and never in production: without this the
-        // code is unrecoverable on a machine with no MSG91 credentials.
-        logger.info?.(
-            `[OTP] login code for website_client ${client.id} -> ${client.dial_code || ''}${digitsOnly(data.mobile)}: ` +
-            `${code} (NOT SENT — ${delivery.reason})`
-        );
-    }
-
-    /*
-      The code is returned to the caller when it could not be delivered for a
-      reason we chose — WhatsApp switched off with MSG91_OTP_ENABLED=false, or
-      no credentials on this machine — as well as when OTP_DEV_ECHO asks for it.
-
-      Without this, turning delivery off would lock every account out: the code
-      is generated, hashed, stored and still CHECKED, but nothing would ever
-      show it. Verification is not weakened; only the delivery channel changes.
-
-      NEVER in production, whatever the flags say — that guard is the reason
-      this is safe to leave on locally.
-    */
-    const echo =
-        process.env.NODE_ENV !== 'production'
-        && (process.env.OTP_DEV_ECHO === 'true'
-            || delivery.reason === 'disabled'
-            || delivery.reason === 'not_configured');
-
+    // To the number ON THE ACCOUNT, not the typed one: accounts are found by the last 10 digits,
+    // so another country code in front would send the code to a stranger's phone (2026-12-24).
+    // No email copy: a mobile login sends the code to the mobile only (Jamal, 2026-12-03).
     return {
         expires_in: OTP_TTL_SECONDS,
-        delivered: delivery.delivered,
-        // Withheld in production: the reason describes our own configuration
-        // and is of no use to the person holding the phone.
-        ...(delivery.delivered || process.env.NODE_ENV === 'production'
-            ? {}
-            : { delivery_error: delivery.reason }),
-        ...(echo ? { dev_code: code } : {}),
+        ...(await mobileCode.sendSignInCode({
+            ...sendTarget(mobileProof.fullOf(client)),
+            code,
+            purpose: 'login',
+            forget: () => client.update({ otp_hash: null, otp_sent_to: null, otp_expires_at: null }, { hooks: false }),
+        })),
     };
 };
 
@@ -870,13 +840,10 @@ const requestLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
  * Step 2 — check the code and return the client to sign in.
  *
  * ⚠ OTP_ACCEPT_ANY makes the code decorative: with it on, ANY value passes,
- * so this endpoint proves only that the caller knows a registered number. That
- * is the agreed state until SMS exists. Turn it off the moment it does; nothing
- * else in this flow has to change.
+ * so this endpoint proves only that the caller knows a registered number.
  *
- * `mobile_verified` is deliberately NOT set by this route. Under the bypass it
- * would be a lie, and outside it the number was already verified when it was
- * put on the account.
+ * The right code marks the number verified and proved (mobileProof.service). A code let in only by
+ * the switch changes neither.
  */
 const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     const code = digitsOnly(data.otp);
@@ -887,20 +854,23 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         // An event's contact person (no account): checked against their code.
         const cp = await eventOrganizer.contactPersonFor(data.mobile, Number(vendorId) || DEFAULT_VENDOR_ID);
         if (!cp) throw ApiError.unauthorized('No account is registered with that mobile number.');
-        const row = await ContactPersonLogin.findOne({ where: { vendor_id: cp.vendorId, mobile: cp.mobile } });
+        const row = await ContactPersonLogin.findOne({ where: { vendor_id: cp.vendorId, mobile: eventOrganizer.loginKeyOf(cp.full) } });
         if (!row || !row.otp_hash || !row.otp_expires_at) {
             throw ApiError.badRequest('Please request a code first.');
         }
         if (new Date(row.otp_expires_at).getTime() < Date.now()) {
             throw ApiError.badRequest('That code has expired. Please request a new one.');
         }
-        if (row.otp_attempts >= OTP_MAX_ATTEMPTS) {
+        // OTP_ACCEPT_ANY is NOT honoured (2026-12-24): this session is nothing but organizer access.
+        // The try is counted BEFORE the check, so parallel guesses cannot pass the limit.
+        const [counted] = await ContactPersonLogin.update(
+            { otp_attempts: Sequelize.literal('otp_attempts + 1') },
+            { where: { id: row.id, otp_hash: row.otp_hash, otp_attempts: { [Op.lt]: OTP_MAX_ATTEMPTS } } },
+        );
+        if (!counted) {
             throw ApiError.badRequest('Too many incorrect attempts. Please request a new code.');
         }
-        const ok = process.env.OTP_ACCEPT_ANY === 'true'
-            || (code.length === 6 && (await bcrypt.compare(code, row.otp_hash)));
-        if (!ok) {
-            await row.update({ otp_attempts: row.otp_attempts + 1 });
+        if (code.length !== 6 || !(await bcrypt.compare(code, row.otp_hash))) {
             throw ApiError.badRequest('That code is not correct.');
         }
         await row.update({ otp_hash: null, otp_expires_at: null, otp_attempts: 0, last_login_at: new Date() });
@@ -917,9 +887,11 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         throw ApiError.badRequest('Too many incorrect attempts. Please request a new code.');
     }
 
-    const acceptAny = process.env.OTP_ACCEPT_ANY === 'true';
-    const matches =
-        acceptAny || (code.length === 6 && (await bcrypt.compare(code, client.otp_hash)));
+    // The right code, sent to this account's own number? Only that opens the events it is the contact of.
+    const proves = await mobileProof.codeProves(client, code);
+    // The reviewer's fixed code never "proves": the session gets no organizer access.
+    const reviewed = !proves && (await reviewLogin.isForLogin(client, data)) && (await reviewLogin.matches(code));
+    const matches = acceptAnyCode() || proves || reviewed || (code.length === 6 && (await bcrypt.compare(code, client.otp_hash)));
 
     if (!matches) {
         // Counted BEFORE the throw, or the cap is decorative.
@@ -927,7 +899,9 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
         throw ApiError.badRequest('That code is not correct.');
     }
 
-    if (acceptAny) {
+    if (reviewed) {
+        reviewLogin.logUse(client, 'login');
+    } else if (acceptAnyCode() && !proves) {
         logger.warn?.(
             `[OTP] OTP_ACCEPT_ANY is on — accepted an unchecked login code for website_client ${client.id}`
         );
@@ -935,9 +909,13 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
 
     // Cleared so a used code can never be replayed.
     await client.update(
-        { otp_hash: null, otp_expires_at: null, otp_attempts: 0, last_login_at: new Date() },
+        {
+            otp_hash: null, otp_sent_to: null, otp_expires_at: null, otp_attempts: 0, last_login_at: new Date(),
+            ...(proves ? { mobile_verified: 1 } : {}),
+        },
         { hooks: false }
     );
+    if (proves) await mobileProof.recordProof(client);
 
     // Link any unlinked participant rows for this mobile to this client
     const mobileDigits = digitsOnly(client.mobile);
@@ -970,7 +948,9 @@ const verifyLoginOtp = async (data = {}, vendorId = DEFAULT_VENDOR_ID) => {
     // Re-read through the default scope so the caller never holds otp_hash.
     // The events this number is the contact person of are found by number on
     // every request (eventOrganizerAccess) — nothing to link here.
-    return WebsiteClient.findByPk(client.id);
+    const signedIn = await WebsiteClient.findByPk(client.id);
+    signedIn.unprovedSession = !proves; // kept on the session row, see mobileProof.service
+    return signedIn;
 };
 
 // ── Public: forgot password (6-digit code to the registered email) ──────────
@@ -1043,7 +1023,7 @@ const sendPasswordCode = async (client, mode) => {
                 to: client.email,
                 subject: setting ? 'Set Your Password' : 'Reset Your Password',
                 body: require('../utils/baseEmailTemplate').wrapWithBaseTemplate(
-                    `<p>Dear ${String(client.name || '').replace(/</g, '&lt;')},</p>` +
+                    `<p>Dear ${escapeHtml(client.name)},</p>` +
                     (setting
                         ? `<p>Your account signs in with Google. Use this code to set a password, so you can also log in with your email:</p>`
                         : `<p>Use this code to reset your EventInvit password:</p>`) +
@@ -1167,6 +1147,7 @@ module.exports = {
     requestSetPasswordCode,
     setPasswordWithCode,
     assertMobileFree,
+    assertEmailFree,
     register,
     login,
     requestLoginOtp,

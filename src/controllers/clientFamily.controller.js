@@ -13,12 +13,12 @@ const getOne = asyncHandler(async (req, res) => {
 });
 
 const create = asyncHandler(async (req, res) => {
-    const member = await service.create(req.websiteClient.id, req.params.id, req.body);
+    const member = await service.create(req.websiteClient.id, req.params.id, req.body, req.organizerClient?.id);
     return ApiResponse.created(res, { member }, 'Family member added.');
 });
 
 const update = asyncHandler(async (req, res) => {
-    const member = await service.update(req.websiteClient.id, req.params.memberId, req.body);
+    const member = await service.update(req.websiteClient.id, req.params.memberId, req.body, req.organizerClient?.id);
     return ApiResponse.success(res, { member }, 'Family member updated.');
 });
 

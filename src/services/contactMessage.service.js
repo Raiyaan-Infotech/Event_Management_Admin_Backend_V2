@@ -133,6 +133,26 @@ const stats = async (companyId) => {
     };
 };
 
+/**
+ * New messages nobody has opened yet, for the admin bell. Worked out from the messages, so
+ * opening one, or giving it another status, clears it for everyone.
+ */
+const newest = async (companyId) => {
+    const { rows, count } = await ContactMessage.findAndCountAll({
+        where: { company_id: companyId, status: 'new', opened_at: null },
+        attributes: ['id', 'name', 'subject', 'message', 'created_at'],
+        order: [['created_at', 'DESC'], ['id', 'DESC']],
+        limit: 5,
+    });
+    return {
+        count,
+        items: rows.map((r) => ({ id: r.id, code: code(r.id), name: r.name, text: r.subject || String(r.message).slice(0, 80), created_at: iso(r.created_at) })),
+    };
+};
+
+/** Reading a message is not a change to it, so updated_at (ON UPDATE in MySQL) is kept. */
+const markOpened = (id) => ContactMessage.update({ opened_at: new Date(), updated_at: sequelize.col('updated_at') }, { where: { id, opened_at: null }, silent: true });
+
 /** What the page's forms offer. */
 const options = async (companyId) => ({ timezone: await portalTimeZone(companyId), spam_reasons: SPAM_REASONS });
 
@@ -172,6 +192,7 @@ const details = async (companyId, id) => {
     const [events, replies] = await Promise.all([
         timeline(row),
         ContactReply.findAll({ where: { contact_message_id: row.id, status: 'sent' }, order: [['id', 'DESC']], limit: 50 }),
+        row.opened_at ? null : markOpened(row.id),
     ]);
     return {
         ...serialize(row, { full: true }),
@@ -268,5 +289,5 @@ const exportCsv = async (companyId, query) => {
 
 module.exports = {
     STATUSES, SPAM_REASONS, code, iso, maskPhone, text, toId, searchWhere, portalTimeZone, addEvent, timeline, find, serializeEvent, AUTHOR, csvDate, listNotes, saveNote,
-    list, stats, options, details, setStatus, archive, markSpam, remove, notes, addNote, exportCsv,
+    list, stats, newest, markOpened, options, details, setStatus, archive, markSpam, remove, notes, addNote, exportCsv,
 };

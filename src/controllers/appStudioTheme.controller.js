@@ -27,7 +27,7 @@ const publish = asyncHandler(async (req, res) => {
 
 /** The picture of the published design, made in the admin's browser: its home theme's preview. */
 const savePicture = asyncHandler(async (req, res) => {
-    const picture = await service.savePicture(req.params.id, req.body.version, req.file, req.user.id, req.companyId);
+    const picture = await service.savePicture(req.params.id, req.body.version, req.file, req.user.id, req.companyId, req.body.day);
     logger.logRequest(req, `Saved the picture of App Studio theme ${req.params.id} v${req.body.version}`);
     return ApiResponse.success(res, picture, 'Picture saved');
 });

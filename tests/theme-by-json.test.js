@@ -119,7 +119,7 @@ const asFile = (buffer) => ({ buffer, size: buffer.length, originalname: 'lib.zi
         await refuse('description too long', good, /at most 250 characters/, { description: 'x'.repeat(251) });
         for (const v of [-1, 1.5, 'abc', '', null, 12345678]) await refuse(`display order ${JSON.stringify(v)}`, good, /whole number, 0 or more/, { sort_order: v });
         for (const v of ['maybe', 7, null]) await refuse(`status ${JSON.stringify(v)}`, good, /Active or Inactive/, { is_active: v });
-        await refuse('Multi Day', good, /Single Day/, { screen_type: 'multi' });
+        await refuse('Multi Day from a JSON without days', good, /a screen for each of the 7 days/, { screen_type: 'multi' });
         await refuse('as default', good, /not published yet.*set it as default/, { is_default: 1 });
         await refuse('shown to organizers', good, /not published yet.*show it to organizers/, { show_to_organizer: 1 });
         const many = await make('many', { screens: [{ id: 'home', name: 'Home', widgets: [1, 2, 3].map((n) => ({ id: `w${n}`, type: 'nope' })) }] });

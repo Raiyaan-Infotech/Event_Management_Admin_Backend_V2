@@ -228,7 +228,8 @@ const publishedDesigns = async (ids) => {
 /**
  * An App Studio theme is offered to clients, or made a default, only once its design is
  * PUBLISHED (2026-12-23): the app draws the published design, and without one guests would
- * get the app's Classic look. Always Single Day. [row] = as it would be saved.
+ * get the app's Classic look. A Multi Day one (2026-12-24) also needs the picture of each day,
+ * which publishing makes: clients pick their days by them. [row] = as it would be saved.
  */
 const assertStudioDesignReady = async (row) => {
     if (!isStudioOnly(row)) return;
@@ -236,7 +237,9 @@ const assertStudioDesignReady = async (row) => {
     if ((shown || Number(row.is_default) === 1) && !(await publishedDesigns([row.app_studio_theme_id])).size) {
         throw ApiError.badRequest(`The design of this theme is not published yet. Publish it in App Studio first, then ${shown ? 'show it to organizers' : 'set it as default'}.`);
     }
-    if (row.screen_type === 'multi') throw ApiError.badRequest('A theme made in App Studio is Single Day. App Studio cannot make Multi Day themes yet.');
+    if ((shown || Number(row.is_default) === 1) && row.screen_type === 'multi' && dayList(row.day_images).length < MAX_DAYS) {
+        throw ApiError.badRequest('The day pictures of this theme are not complete. Press Update in App Studio to make them, then try again.');
+    }
 };
 
 /** The required-field check shared by create and update (on the merged row) — the Create Theme form's starred fields. */
@@ -245,7 +248,8 @@ const assertComplete = (row, { allCategories = false } = {}) => {
     if (!row.theme_code) missing.push('Theme ID');
     if (!row.name) missing.push('Theme Name');
     if (!row.event_category_id && !allCategories) missing.push('Event Category');
-    if ((row.screen_type || 'single') === 'multi') {
+    // An App Studio theme gets its pictures when its design is published.
+    if ((row.screen_type || 'single') === 'multi' && !isStudioOnly(row)) {
         const have = new Set(dayList(row.day_images).map((d) => Number(d.day)));
         const absent = [];
         for (let d = 1; d <= MAX_DAYS; d++) if (!have.has(d)) absent.push(d);
@@ -441,7 +445,8 @@ const saveFirstDesign = async (design, { name, category, companyId, userId }, tr
 
 /**
  * The short Create Theme form (2026-12-23): a name, an event category and the theme JSON make
- * a Single Day theme with that design, all of it or nothing. The JSON is checked again here,
+ * a theme with that design, all of it or nothing: Single Day, or Multi Day from a JSON with a
+ * screen for each of the 7 days. The JSON is checked again here,
  * so a call without a good one makes nothing either. `palette_id`: another colour set. The Theme ID is the next free one; the
  * theme is active but hidden from organizers. The category row is locked meanwhile, so the
  * same form sent twice (or by two people) makes one theme and the second gets a message.
@@ -460,7 +465,7 @@ const createWithDesign = async (data, userId = null, companyId = undefined) => {
     if (!p.event_category_id) missing.push('Event Category');
     if (missing.length) throw ApiError.badRequest(`Please fill all mandatory fields: ${missing.join(', ')}.`);
     const company = companyId ?? null;
-    const checked = await appStudioThemes.firstDesign(data.schema, companyId, data.palette_id);
+    const checked = await appStudioThemes.firstDesign(data.schema, companyId, data.palette_id, p.screen_type === 'multi');
 
     const once = () => sequelize.transaction(async (transaction) => {
         const category = await EventCategory.findByPk(p.event_category_id, { attributes: ['id', 'name'], transaction, lock: transaction.LOCK.UPDATE });
@@ -477,7 +482,7 @@ const createWithDesign = async (data, userId = null, companyId = undefined) => {
             description: p.description ?? null,
             event_category_id: p.event_category_id,
             theme_code: await nextThemeCode(transaction),
-            screen_type: 'single',
+            screen_type: p.screen_type ?? 'single',
             is_active: p.is_active ?? 1,
             is_default: 0,
             show_to_organizer: 0,
@@ -538,6 +543,7 @@ const update = async (id, data, userId = null, companyId = undefined) => {
     }
     // The type is fixed while events use the theme (their home screens are built for it).
     if (p.screen_type !== undefined && p.screen_type !== (row.screen_type || 'single')) {
+        if (isStudioOnly(row)) throw ApiError.badRequest('The type of a theme made in App Studio cannot be changed: its design is made for it.');
         const used = await Event.count({ where: { home_screen_template_id: row.id } });
         if (used > 0) {
             throw ApiError.badRequest(`The theme type cannot be changed while ${used} event${used === 1 ? ' uses' : 's use'} this theme.`);
@@ -589,7 +595,11 @@ const setDefault = async (id, userId = null, companyId = undefined) => {
  */
 const openDesign = async (id, { schema, palette_id } = {}, userId = null, companyId = undefined) => {
     // Checked before the lock, so nobody waits for it.
-    const checked = schema === undefined ? null : await appStudioThemes.firstDesign(schema, companyId, palette_id);
+    let checked = null;
+    if (schema !== undefined) {
+        const type = await HomeScreenTemplate.findOne({ where: { id: Number(id) || 0 }, attributes: ['screen_type'], raw: true });
+        checked = await appStudioThemes.firstDesign(schema, companyId, palette_id, type?.screen_type === 'multi');
+    }
     return sequelize.transaction((transaction) => designOf(id, checked, userId, companyId, transaction));
 };
 
@@ -601,8 +611,9 @@ const designOf = async (id, checked, userId, companyId, transaction) => {
     if (!row || (companyId !== undefined && companyId !== null && row.company_id && row.company_id !== companyId)) {
         throw ApiError.notFound('Home screen template not found');
     }
-    if (row.screen_type === 'multi') {
-        throw ApiError.badRequest('A Multi Day theme cannot be edited in App Studio yet. Edit its details instead.');
+    // The older Multi Day themes are drawn by code in the app.
+    if (row.screen_type === 'multi' && !isStudioOnly(row)) {
+        throw ApiError.badRequest('This Multi Day theme cannot be edited in App Studio yet. Edit its details instead.');
     }
     const own = { name: row.name.slice(0, 120), event_category_id: row.event_category_id };
     const design = row.app_studio_theme_id

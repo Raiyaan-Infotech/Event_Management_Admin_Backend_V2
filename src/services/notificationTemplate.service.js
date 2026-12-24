@@ -41,7 +41,7 @@ const AVAILABLE_VARIABLE_KEYS = new Set([
 const AVAILABLE_VARIABLES = Array.from(AVAILABLE_VARIABLE_KEYS).map((key) => ({ key, label: `{{${key}}}` }));
 
 const CHANNELS = ['email', 'whatsapp', 'in_app', 'push'];
-const AUDIENCES = ['organizer', 'guest', 'participant', 'contact_person'];
+const AUDIENCES = ['organizer', 'guest', 'participant', 'contact_person', 'admin'];
 const TEMPLATE_TYPES = ['transactional', 'campaign', 'custom'];
 const WA_CATEGORIES = ['utility', 'authentication', 'marketing'];
 const WA_HEADER_TYPES = ['none', 'text'];
@@ -416,8 +416,7 @@ const duplicate = async (id, userId = null, companyId = undefined) => {
 
 // ── Send test ───────────────────────────────────────────────────────────────
 
-const escapeHtml = (s) => String(s ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const { escapeHtml } = require('../utils/escapeHtml');
 
 /**
  * {{var}} -> value. A missing value shows as "[var]" so it is obvious in a test;
@@ -430,7 +429,7 @@ const fillValues = (text, values, { html = false, blank = false } = {}) =>
         return html ? escapeHtml(v) : String(v);
     });
 
-const buildEmailHtml = (t, values, { blank = false } = {}) => {
+const buildEmailHtml = (t, values, { blank = false, replyNote = '' } = {}) => {
     const { wrapWithBaseTemplate } = require('../utils/baseEmailTemplate');
     const fill = (text, v, o = {}) => fillValues(text, v, { ...o, blank });
     const pre = t.email_preheader
@@ -449,6 +448,7 @@ const buildEmailHtml = (t, values, { blank = false } = {}) => {
     return wrapWithBaseTemplate(content, {
         appName: 'EventInvit', appUrl: process.env.CLIENT_URL || '', primaryColor: '#e6007e',
         replyTo: /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(t.email_reply_to || '') ? t.email_reply_to : '',
+        replyNote: escapeHtml(replyNote),
     });
 };
 

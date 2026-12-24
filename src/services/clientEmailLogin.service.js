@@ -53,9 +53,8 @@ const findAccount = async (data, vendorId) => {
         throw ApiError.forbidden('Your account is not active. Please contact us.');
     }
     // Two-factor accounts: today a mailbox alone (even with a password reset) does not open them.
-    if (await require('./clientTwoFactor.service').isEnabledFor(client.id)) {
-        throw ApiError.forbidden('Email login is not available for this account. Please sign in with your mobile number.');
-    }
+    const twoFactor = require('./clientTwoFactor.service');
+    if (await twoFactor.isEnabledFor(client.id)) throw ApiError.forbidden(twoFactor.APP_MESSAGE);
     return client;
 };
 

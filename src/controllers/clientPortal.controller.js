@@ -2,11 +2,16 @@ const { asyncHandler } = require('../utils/helpers');
 const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 const clientPortalService = require('../services/clientPortal.service');
+const clientMobileChange = require('../services/clientMobileChange.service');
+const accountDeletion = require('../services/accountDeletion.service');
 const quickActionsService = require('../services/clientQuickActions.service');
 const mediaService = require('../services/media.service');
 const logger = require('../utils/logger');
 const { clearWebsiteClientCookies } = require('../middleware/websiteClientAuth');
 const sessionService = require('../services/clientSession.service');
+
+const vendorOf = (req) => req.body.vendor_id || req.query.vendor_id || req.companyId || undefined;
+const sessionOf = (req) => ({ unprovedSession: req.websiteClient.unprovedSession });
 
 /**
  * The signed-in client's own profile plus the plan assigned to them.
@@ -19,7 +24,7 @@ const me = asyncHandler(async (req, res) => {
             .contactPersonProfile(req.contactPerson);
         return ApiResponse.success(res, { client }, 'Client profile retrieved');
     }
-    const client = await clientPortalService.getMe(req.websiteClient.id);
+    const client = await clientPortalService.getMe(req.websiteClient.id, sessionOf(req));
     if (!client) throw ApiError.notFound('Account not found.');
     return ApiResponse.success(res, { client }, 'Client profile retrieved');
 });
@@ -110,9 +115,32 @@ const updateMe = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
         throw ApiError.forbidden('Your details are kept on the event. Please ask the event owner to change them.');
     }
-    const client = await clientPortalService.updateMe(req.websiteClient.id, req.body);
+    const client = await clientPortalService.updateMe(req.websiteClient.id, req.body, sessionOf(req));
     logger.logRequest(req, `Client profile updated: ${req.websiteClient.id}`);
     return ApiResponse.success(res, { client }, 'Profile updated');
+});
+
+/** Change or confirm the mobile number (2026-12-24): step 1 sends the code, step 2 saves the number. */
+const ownMobileOnly = (req) => {
+    if (req.contactPerson) {
+        throw ApiError.forbidden('Your number is kept on the event. Please ask the event owner to change it.')
+            .with({ code: 'mobile_not_yours' });
+    }
+};
+
+const requestMobileCode = asyncHandler(async (req, res) => {
+    ownMobileOnly(req);
+    const data = await clientMobileChange.requestCode(req.websiteClient, req.body);
+    return ApiResponse.success(res, data, 'We sent a code to this number.');
+});
+
+const verifyMobileCode = asyncHandler(async (req, res) => {
+    ownMobileOnly(req);
+    await clientMobileChange.verifyCode(req.websiteClient, req.body, req.sessionJti);
+    logger.logRequest(req, `Client mobile confirmed: ${req.websiteClient.id}`);
+    // This session has just proved the number.
+    const client = await clientPortalService.getMe(req.websiteClient.id, { unprovedSession: !req.sessionJti });
+    return ApiResponse.success(res, { client }, 'Your mobile number is confirmed.');
 });
 
 /**
@@ -154,25 +182,53 @@ const deleteMyAccount = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
         throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
     }
-    // The body carries the identity confirmation — a password, or the account's
-    // own email address for a social-only client that has none.
-    await clientPortalService.deleteMyAccount(req.websiteClient.id, req.body);
+    // The body carries the proof: { password } or { code } — see accountDeletion.service.js.
+    await accountDeletion.confirm(req.websiteClient.id, req.body);
     clearWebsiteClientCookies(res);
-    logger.logRequest(req, `Client closed their account: ${req.websiteClient.id}`);
-    return ApiResponse.success(res, null, 'Your account has been closed');
+    logger.logRequest(req, `Client deleted their account: ${req.websiteClient.id}`);
+    return ApiResponse.success(res, null, 'Your account has been deleted.');
+});
+
+/** What the delete screen shows: ways to confirm, live events, unused booked dates. */
+const deletionSummary = asyncHandler(async (req, res) => {
+    if (req.contactPerson) {
+        throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
+    }
+    return ApiResponse.success(res, await accountDeletion.summary(req.websiteClient.id), 'Account deletion');
+});
+
+/** Body: { method: 'mobile' | 'email' }. The address is always the account's own. */
+const requestDeletionCode = asyncHandler(async (req, res) => {
+    if (req.contactPerson) {
+        throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
+    }
+    const result = await accountDeletion.requestCode(req.websiteClient.id, req.body.method);
+    logger.logRequest(req, `Account deletion code requested: ${req.websiteClient.id}`);
+    return ApiResponse.success(res, result, 'Code sent.');
+});
+
+/** The public page (no session). Same answer whether or not the account exists. */
+const publicDeletionCode = asyncHandler(async (req, res) => {
+    const result = await accountDeletion.publicRequest(req.body, vendorOf(req));
+    return ApiResponse.success(res, result, 'If an EventInvit account uses this, a 6-digit code is on its way.');
+});
+
+const publicDeletionConfirm = asyncHandler(async (req, res) => {
+    await accountDeletion.publicConfirm(req.body, vendorOf(req));
+    return ApiResponse.success(res, null, 'Your account has been deleted.');
 });
 
 
 /** Replace the signed-in client's avatar. Multer puts the file on req.file. */
 const updateMyAvatar = asyncHandler(async (req, res) => {
-    const client = await clientPortalService.updateMyAvatar(req.websiteClient.id, req.file);
+    const client = await clientPortalService.updateMyAvatar(req.websiteClient.id, req.file, sessionOf(req));
     logger.logRequest(req, `Client avatar updated: ${req.websiteClient.id}`);
     return ApiResponse.success(res, { client }, 'Photo updated');
 });
 
 /** Clear it. The stored file is left alone — see the service. */
 const removeMyAvatar = asyncHandler(async (req, res) => {
-    const client = await clientPortalService.removeMyAvatar(req.websiteClient.id);
+    const client = await clientPortalService.removeMyAvatar(req.websiteClient.id, sessionOf(req));
     return ApiResponse.success(res, { client }, 'Photo removed');
 });
 
@@ -181,7 +237,7 @@ const updateMyCover = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
         throw ApiError.forbidden('Your details are kept on the event. Please ask the event owner to change them.');
     }
-    const client = await clientPortalService.updateMyCover(req.websiteClient.id, req.file);
+    const client = await clientPortalService.updateMyCover(req.websiteClient.id, req.file, sessionOf(req));
     logger.logRequest(req, `Client cover updated: ${req.websiteClient.id}`);
     return ApiResponse.success(res, { client }, 'Cover image updated');
 });
@@ -190,7 +246,7 @@ const removeMyCover = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
         throw ApiError.forbidden('Your details are kept on the event. Please ask the event owner to change them.');
     }
-    const client = await clientPortalService.removeMyCover(req.websiteClient.id);
+    const client = await clientPortalService.removeMyCover(req.websiteClient.id, sessionOf(req));
     return ApiResponse.success(res, { client }, 'Cover image removed');
 });
 
@@ -222,6 +278,8 @@ module.exports = {
     updateMyCover,
     removeMyCover,
     updateMe,
+    requestMobileCode,
+    verifyMobileCode,
     changeMyPassword,
-    deleteMyAccount, me, eventOptions, setFavouriteTemplates, proxyImage,
+    deleteMyAccount, deletionSummary, requestDeletionCode, publicDeletionCode, publicDeletionConfirm, me, eventOptions, setFavouriteTemplates, proxyImage,
     getQuickActions, saveQuickActions };

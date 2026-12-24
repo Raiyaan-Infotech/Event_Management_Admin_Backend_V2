@@ -1,6 +1,7 @@
 const messages = require('../services/contactMessage.service');
 const followUps = require('../services/contactFollowUp.service');
 const replies = require('../services/contactReply.service');
+const alerts = require('../services/contactAlert.service');
 const publicForm = require('../services/publicContactForm.service');
 const ApiResponse = require('../utils/apiResponse');
 const { logActivity } = require('../middleware/activityLogger');
@@ -43,6 +44,12 @@ module.exports = {
         list: paged((r) => messages.list(co(r), r.query)),
         stats: read((r) => messages.stats(co(r))),
         options: read(async (r) => ({ ...(await messages.options(co(r))), ...followUps.options })),
+        alertEmail: read((r) => alerts.getEmail(co(r))),
+        saveAlertEmail: wrap(async (req, res) => {
+            const { before, after } = await alerts.saveEmail(co(req), req.body?.email, me(req));
+            await logActivity(me(req), 'update', 'contact', 'Contact message alert email changed', before, after, req);
+            return ApiResponse.success(res, after, after.email ? 'Alert email saved' : 'Alert emails are off');
+        }),
         exportCsv: csv((r) => messages.exportCsv(co(r), r.query)),
         details: read((r) => messages.details(co(r), r.params.id)),
         history: read((r) => followUps.contactHistory(co(r), r.params.id)),
@@ -62,7 +69,11 @@ module.exports = {
         calendar: read((r) => followUps.calendar(co(r), r.query)),
         overdue: paged((r) => followUps.overdue(co(r), r.query)),
         history: paged((r) => followUps.history(co(r), r.query)),
-        reminders: read((r) => followUps.reminders(co(r))),
+        /** Everything the admin bell shows of this module, in one request. */
+        reminders: read(async (r) => {
+            const [due, fresh] = await Promise.all([followUps.reminders(co(r)), messages.newest(co(r))]);
+            return { ...due, new_messages: fresh };
+        }),
         exportCsv: csv((r) => followUps.exportCsv(co(r), r.query)),
         details: read((r) => followUps.details(co(r), r.params.id)),
         notes: read((r) => followUps.notes(co(r), r.params.id)),

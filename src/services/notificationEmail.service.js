@@ -126,9 +126,11 @@ const sendAppChannels = async (t, triggerKey, all, { clientId, eventId, link }) 
  *
  *   to       — email address(es) for the Email channel
  *   clientId — the organizer's account for the In-App + Push channels
+ *   replyTo / replyNote — answers go here instead of the template's Reply-To; the note says so in the email
+ *   companyId — whose Email Configuration is used when Amazon SES is off
  */
 const sendTriggerEmail = async (triggerKey, {
-    to, clientId = null, values = {}, eventId = null, eventCategoryId = null, link = null,
+    to, clientId = null, values = {}, eventId = null, eventCategoryId = null, link = null, replyTo, replyNote, companyId,
 } = {}) => {
     const recipients = (Array.isArray(to) ? to : [to])
         .map((s) => String(s || '').trim().toLowerCase())
@@ -150,13 +152,13 @@ const sendTriggerEmail = async (triggerKey, {
     else if (!recipients.length) result.email = 'no address';
     else {
         const subject = templates.fillValues(t.email_subject, all, { blank: true });
-        const html = templates.buildEmailHtml(t, all, { blank: true });
+        const html = templates.buildEmailHtml(t, all, { blank: true, replyNote });
         // One mail per person, so one guest never sees another guest's address.
         for (const addr of recipients) {
             try {
                 const r = await emailSender.sendDirect({
                     to: addr, subject, body: html,
-                    fromName: t.email_sender_name, fromAddress: t.email_sender_email, replyTo: t.email_reply_to,
+                    fromName: t.email_sender_name, fromAddress: t.email_sender_email, replyTo: replyTo || t.email_reply_to, companyId,
                 });
                 result.sent.push(addr);
                 result.messageId = r.messageId;

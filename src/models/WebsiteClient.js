@@ -145,6 +145,10 @@ module.exports = (sequelize) => {
             otp_hash: { type: DataTypes.STRING(255), allowNull: true },
             otp_expires_at: { type: DataTypes.DATE, allowNull: true },
             otp_attempts: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 0 },
+            /** See services/mobileProof.service.js (2026-12-24). */
+            otp_sent_to: { type: DataTypes.STRING(60), allowNull: true },
+            mobile_proved: { type: DataTypes.STRING(20), allowNull: true },
+            mobile_proved_at: { type: DataTypes.DATE, allowNull: true },
 
             // 0=inactive, 1=active, 2=blocked — same convention as User/VendorClient.
             is_active: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
@@ -168,7 +172,7 @@ module.exports = (sequelize) => {
             deletedAt: 'deleted_at',
             defaultScope: {
                 // A password hash must never leave the service by accident.
-                attributes: { exclude: ['password', 'otp_hash'] },
+                attributes: { exclude: ['password', 'otp_hash', 'otp_sent_to'] },
             },
             scopes: {
                 withPassword: { attributes: { include: ['password'] } },

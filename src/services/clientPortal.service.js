@@ -18,6 +18,8 @@ const bcrypt = require('bcryptjs');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
 const { TtlCache } = require('../utils/ttlCache');
+const { fullNumber } = require('../utils/phone');
+const mobileProof = require('./mobileProof.service');
 
 /**
  * Plan gating is read on EVERY event open and every options call, is identical
@@ -291,11 +293,16 @@ const templatesForPlan = async (companyId, plan) => {
  * `defaultScope` on the model already drops the password and OTP columns, so
  * this is safe to return to the browser as-is.
  */
-const getMe = async (clientId) => {
+const getMe = async (clientId, { unprovedSession = false } = {}) => {
     const client = await WebsiteClient.findByPk(clientId);
     if (!client) return null;
+    client.unprovedSession = unprovedSession;
 
     const plain = client.toJSON();
+    // Proved by a code, in a session that may use it; until then the events it is the contact of stay closed.
+    plain.mobile_confirmed = Boolean(mobileProof.provedNumberOf(client));
+    delete plain.mobile_proved;
+    delete plain.mobile_proved_at;
     plain.plan = null;
 
     /*
@@ -304,7 +311,7 @@ const getMe = async (clientId) => {
       other, which made the app's first call after launch three round trips deep
       (~1s in production) when it needed two.
     */
-    const [pwRows, plan] = await Promise.all([
+    const [pwRows, plan, contactOf] = await Promise.all([
         /*
           Whether this account can sign in with a password at all.
 
@@ -326,7 +333,9 @@ const getMe = async (clientId) => {
         client.subscription_plan_id
             ? SubscriptionPlan.findByPk(client.subscription_plan_id, { attributes: PLAN_ATTRS })
             : null,
+        plain.mobile_confirmed ? 0 : require('./eventOrganizer.service').claimForClient(client),
     ]);
+    plain.mobile_confirm_needed = contactOf > 0;
 
     const pw = pwRows[0];
     plain.has_password = pw && pw.password ? 1 : 0;
@@ -666,10 +675,11 @@ const setFavouriteTemplates = async (clientId, ids) => {
  * this is a whitelist), `vendor_id`, `email_verified`, `mobile_verified`.
  *
  * `email` is handled separately below, because changing it changes how they
- * sign in.
+ * sign in. `mobile` / `dial_code` are never saved here: a new number needs a code sent to it
+ * (clientMobileChange.service.js).
  */
 const SELF_EDITABLE_FIELDS = [
-    'name', 'company_name', 'bio', 'dial_code', 'mobile', 'avatar_url',
+    'name', 'company_name', 'bio', 'avatar_url',
     // Participant Edit Profile (2026-10-29). date_of_birth / gender are checked below.
     'profession', 'country', 'state', 'city', 'postal_code', 'address',
 ];
@@ -683,7 +693,7 @@ const selfStr = (value, max) => {
 };
 
 const LIMITS = {
-    name: 200, company_name: 150, bio: 2000, dial_code: 8, avatar_url: 500,
+    name: 200, company_name: 150, bio: 2000, avatar_url: 500,
     profession: 100, country: 100, state: 100, city: 100, postal_code: 20, address: 500,
 };
 const GENDERS = ['male', 'female', 'other'];
@@ -728,16 +738,24 @@ const socialLinksFrom = (raw) => {
  * bare string "Validation error"), and `email_verified` resets to 0 — a newly
  * typed address has not been proven to belong to anyone.
  */
-const updateMe = async (clientId, data = {}) => {
+const updateMe = async (clientId, data = {}, session = {}) => {
     const client = await WebsiteClient.findByPk(clientId);
     if (!client) throw ApiError.notFound('Account not found.');
+
+    // Older apps and portals send the number with every save: the same one passes, another stops the save.
+    if (data.mobile !== undefined || data.dial_code !== undefined) {
+        const sent = fullNumber(data.dial_code || client.dial_code, data.mobile === undefined ? client.mobile : data.mobile);
+        if (sent !== mobileProof.fullOf(client)) {
+            throw ApiError.badRequest(
+                'To change your mobile number, confirm the new number with a code first. Please update the app if you do not see this option. Nothing was saved.',
+            ).with({ code: 'mobile_needs_code' });
+        }
+    }
 
     const patch = {};
     for (const field of SELF_EDITABLE_FIELDS) {
         if (data[field] === undefined) continue;
-        patch[field] = field === 'mobile'
-            ? String(data[field] ?? '').replace(/\D/g, '').slice(0, 15) || null
-            : selfStr(data[field], LIMITS[field] ?? 255);
+        patch[field] = selfStr(data[field], LIMITS[field] ?? 255);
     }
 
     if (patch.name !== undefined && !patch.name) {
@@ -789,26 +807,24 @@ const updateMe = async (clientId, data = {}) => {
         }
     }
 
-    const before = { email: client.email, mobile: client.mobile };
+    const oldEmail = client.email;
     // `hooks: false` would skip the password hook, but there is no password in
     // this patch and leaving hooks on keeps beforeValidate's email normalising.
     await client.update(patch);
 
-    // Email / mobile changed -> security notice, to the OLD and the new address.
-    const emailChanged = patch.email !== undefined && patch.email !== before.email;
-    const mobileChanged = patch.mobile !== undefined && (patch.mobile || null) !== (before.mobile || null);
-    if (emailChanged || mobileChanged) {
+    // Email changed -> security notice, to the OLD and the new address.
+    if (patch.email !== undefined && patch.email !== oldEmail) {
         const mail = require('./notificationEmail.service');
         mail.notifyClient('contact_details_changed', { id: client.id, name: client.name, email: client.email }, {
-            to: [...new Set([before.email, client.email].filter(Boolean))],
+            to: [...new Set([oldEmail, client.email].filter(Boolean))],
             values: {
                 ...mail.requestValues(null),
-                old_email: emailChanged ? before.email || '—' : before.mobile || '—',
-                new_email: emailChanged ? client.email : patch.mobile || '—',
+                old_email: oldEmail || '—',
+                new_email: client.email,
             },
         });
     }
-    return getMe(clientId);
+    return getMe(clientId, session);
 };
 
 /**
@@ -852,85 +868,6 @@ const changeMyPassword = async (clientId, { current_password: current, new_passw
 };
 
 /**
- * The client closes their own account.
- *
- * ── IDENTITY IS RE-CONFIRMED, EVEN THOUGH THE SESSION ALREADY PROVES IT ─────
- * Same reasoning as changeMyPassword above, and it matters more here: a session
- * can be a borrowed laptop or a tab left open, and this is the one action in
- * the portal that cannot be undone from the portal. A single click behind a
- * cookie is also all an XSS or a CSRF would need.
- *
- * ⚠ A social-only client has NO password (nullable column, by design — see the
- * OAuth flow), so a password prompt would be unanswerable for them. They
- * re-type their own email address instead. The check is deliberately NOT
- * skipped for those accounts: skipping it would make the accounts that cannot
- * prove themselves the easiest ones to delete.
- *
- * ── WHAT IS AND IS NOT REMOVED ───────────────────────────────────
- * ONLY the client row, and only softly. Their events, guests, RSVPs, invoices
- * and billing history are all left exactly where they are — nothing here
- * cascades. The screen says so rather than promising an erasure that does not
- * happen.
- *
- * Soft delete, and the email is FREED at the same time. `website_clients` has a
- * plain unique index on (vendor_id, email) which knows nothing about
- * `deleted_at`, so without stamping the address a deleted row holds it hostage
- * and the same person can never sign up again — the §172 bug, in the one place
- * a client can trigger it themselves.
- */
-const deleteMyAccount = async (clientId, { password, confirm_email: confirmEmail } = {}) => {
-    const client = await WebsiteClient.scope('withPassword').findByPk(clientId);
-    if (!client) throw ApiError.notFound('Account not found.');
-
-    if (client.password) {
-        if (!password) {
-            throw ApiError.badRequest('Please enter your password to confirm.');
-        }
-        if (!(await bcrypt.compare(String(password), client.password))) {
-            throw ApiError.unauthorized('That password is not correct.');
-        }
-    } else {
-        // normalizeEmail is what the model's beforeValidate hook already applied
-        // to the stored address, so comparing lowercased+trimmed on both sides
-        // compares like with like.
-        /**
-         * An account registered by QR + OTP has neither a password NOR an email,
-         * so there is nothing here to confirm against. Say that plainly instead
-         * of asking for an email address that does not exist — the check below
-         * would otherwise reject every possible answer, including the right one.
-         */
-        if (!client.email) {
-            throw ApiError.badRequest(
-                'This account has no password or email address to confirm with. '
-                + 'Please set one in your profile first, or contact us.',
-            );
-        }
-
-        const typed = String(confirmEmail || '').trim().toLowerCase();
-        if (!typed) {
-            throw ApiError.badRequest('Please type your email address to confirm.');
-        }
-        if (typed !== String(client.email || '').trim().toLowerCase()) {
-            throw ApiError.badRequest('That does not match the email address on this account.');
-        }
-    }
-
-    // Captured before the address is freed below — the goodbye mail needs the real one.
-    const goodbye = { id: client.id, name: client.name, email: client.email };
-    await client.update({
-        // Only stamp an address that exists. A NULL email does not hold the
-        // unique index hostage — MySQL permits many NULLs — so freeing it is
-        // unnecessary, and `${null}.deleted.…` would write the literal "null".
-        ...(client.email ? { email: `${client.email}.deleted.${Date.now()}` } : {}),
-        is_active: 0,
-    });
-    await client.destroy();
-    require('./notificationEmail.service').notifyClient('account_deleted', goodbye);
-    return true;
-};
-
-
-/**
  * Replace the signed-in client's own avatar.
  *
  * ── WHY THIS EXISTS RATHER THAN REUSING /media/upload ───────────────────────
@@ -947,7 +884,7 @@ const deleteMyAccount = async (clientId, { password, confirm_email: confirmEmail
  * endpoint reachable with a client session is a much larger thing to secure,
  * and nothing needs it.
  */
-const updateMyAvatar = async (clientId, file) => {
+const updateMyAvatar = async (clientId, file, session) => {
     if (!file || !file.buffer) throw ApiError.badRequest('Please choose an image to upload.');
 
     const client = await WebsiteClient.findByPk(clientId);
@@ -962,11 +899,11 @@ const updateMyAvatar = async (clientId, file) => {
     if (!result || !result.url) throw ApiError.badRequest('That image could not be stored.');
 
     await client.update({ avatar_url: result.url });
-    return getMe(clientId);
+    return getMe(clientId, session);
 };
 
 /** Additional Details (2026-10-29): the profile's cover image. Same storage as the avatar. */
-const updateMyCover = async (clientId, file) => {
+const updateMyCover = async (clientId, file, session) => {
     if (!file || !file.buffer) throw ApiError.badRequest('Please choose an image to upload.');
     const client = await WebsiteClient.findByPk(clientId);
     if (!client) throw ApiError.notFound('Account not found.');
@@ -977,15 +914,15 @@ const updateMyCover = async (clientId, file) => {
     );
     if (!result || !result.url) throw ApiError.badRequest('That image could not be stored.');
     await client.update({ cover_image_url: result.url });
-    return getMe(clientId);
+    return getMe(clientId, session);
 };
 
 /** Clear it (the stored file stays — see removeMyAvatar). */
-const removeMyCover = async (clientId) => {
+const removeMyCover = async (clientId, session) => {
     const client = await WebsiteClient.findByPk(clientId);
     if (!client) throw ApiError.notFound('Account not found.');
     await client.update({ cover_image_url: null });
-    return getMe(clientId);
+    return getMe(clientId, session);
 };
 
 /**
@@ -996,11 +933,11 @@ const removeMyCover = async (clientId) => {
  * know — deleting on the strength of one row clearing its pointer is how a live
  * image disappears from somewhere else.
  */
-const removeMyAvatar = async (clientId) => {
+const removeMyAvatar = async (clientId, session) => {
     const client = await WebsiteClient.findByPk(clientId);
     if (!client) throw ApiError.notFound('Account not found.');
     await client.update({ avatar_url: null });
-    return getMe(clientId);
+    return getMe(clientId, session);
 };
 
 module.exports = {
@@ -1009,6 +946,5 @@ module.exports = {
     updateMyCover,
     removeMyCover,
     updateMe,
-    changeMyPassword,
-    deleteMyAccount, getMe, getEventOptions, setFavouriteTemplates,
+    changeMyPassword, getMe, getEventOptions, setFavouriteTemplates,
     platformFromHeader, grantedMenuIds, ownerGrantedMenuIds, eventGrantedMenuIds, clientGrantedMenuIds, invalidatePlanGrants };

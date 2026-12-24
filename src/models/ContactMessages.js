@@ -23,6 +23,7 @@ module.exports = (sequelize) => {
         subject: { type: DataTypes.STRING(255), allowNull: true },
         message: { type: DataTypes.TEXT, allowNull: false },
         status: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'new' },
+        opened_at: { type: DataTypes.DATE, allowNull: true }, // first opened by staff: the bell lets go of it
         assigned_to: user(), // not used (Jamal, 2026-12-23); the column stays
         // Declared so paranoid / timestamps read the same names from raw queries.
         created_at: { type: DataTypes.DATE, allowNull: true },
@@ -87,11 +88,18 @@ module.exports = (sequelize) => {
         created_by: user(),
     }, log('contact_message_events'));
 
+    /** Who is emailed about a new message. No row or no email = nobody. */
+    const ContactAlertSetting = sequelize.define('ContactAlertSetting', {
+        company_id: { type: DataTypes.INTEGER, primaryKey: true },
+        email: { type: DataTypes.STRING(190), allowNull: true },
+        updated_by: user(),
+    }, { tableName: 'contact_alert_settings', timestamps: true, createdAt: 'created_at', updatedAt: 'updated_at' });
+
     const { User } = sequelize.models;
     ContactFollowUp.belongsTo(ContactMessage, { foreignKey: 'contact_message_id', as: 'contact', constraints: false });
     ContactNote.belongsTo(User, { foreignKey: 'created_by', as: 'author', constraints: false });
     ContactEvent.belongsTo(User, { foreignKey: 'created_by', as: 'author', constraints: false });
     ContactEvent.belongsTo(ContactFollowUp, { foreignKey: 'follow_up_id', as: 'follow_up', constraints: false });
 
-    return { ContactMessage, ContactFollowUp, ContactNote, ContactReply, ContactEvent };
+    return { ContactMessage, ContactFollowUp, ContactNote, ContactReply, ContactEvent, ContactAlertSetting };
 };

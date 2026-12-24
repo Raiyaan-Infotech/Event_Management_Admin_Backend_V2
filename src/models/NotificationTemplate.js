@@ -50,7 +50,7 @@ module.exports = (sequelize) => {
             type: DataTypes.STRING(250),
             allowNull: true,
         },
-        /** organizer | guest | participant | contact_person (who receives it). */
+        /** organizer | guest | participant | contact_person | admin (who receives it). */
         audience: {
             type: DataTypes.STRING(20),
             allowNull: true,

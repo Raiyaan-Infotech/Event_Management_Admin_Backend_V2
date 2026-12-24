@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const logger = require('../utils/logger');
+const { mobileForLog, textForLog } = require('../utils/logPrivacy');
 const settings = require('./msg91Settings.service');
 
 /**
@@ -183,8 +184,8 @@ const sendOtp = async ({ dialCode, mobile, code, purpose = 'login' }) => {
 
         if (!ok) {
             logger.error?.(
-                `[MSG91] ${purpose} OTP to ${to} REFUSED (http ${res.status}): ` +
-                `${JSON.stringify(res.data)}`,
+                `[MSG91] ${purpose} OTP to ${mobileForLog(to)} REFUSED (http ${res.status}): ` +
+                `${textForLog(res.data)}`,
             );
             return {
                 delivered: false,
@@ -194,10 +195,10 @@ const sendOtp = async ({ dialCode, mobile, code, purpose = 'login' }) => {
 
         // The code itself is never logged on the success path — it is a live
         // credential for the next few minutes and logs outlive it.
-        logger.info?.(`[MSG91] ${purpose} OTP delivered to ${to}`);
+        logger.info?.(`[MSG91] ${purpose} OTP delivered to ${mobileForLog(to)}`);
         return { delivered: true, reason: null };
     } catch (err) {
-        logger.error?.(`[MSG91] ${purpose} OTP to ${to} FAILED: ${err.message}`);
+        logger.error?.(`[MSG91] ${purpose} OTP to ${mobileForLog(to)} FAILED: ${err.message}`);
         return { delivered: false, reason: err.code === 'ECONNABORTED' ? 'timeout' : 'network' };
     }
 };
@@ -255,13 +256,13 @@ const sendTemplate = async ({
         });
         const ok = res.status >= 200 && res.status < 300 && res.data?.type !== 'error';
         if (!ok) {
-            logger.error?.(`[MSG91] ${purpose} "${name}" to ${to} REFUSED (http ${res.status}): ${JSON.stringify(res.data)}`);
+            logger.error?.(`[MSG91] ${purpose} "${name}" to ${mobileForLog(to)} REFUSED (http ${res.status}): ${textForLog(res.data)}`);
             return { delivered: false, reason: res.data?.message || `http_${res.status}` };
         }
-        logger.info?.(`[MSG91] ${purpose} "${name}" delivered to ${to}`);
+        logger.info?.(`[MSG91] ${purpose} "${name}" delivered to ${mobileForLog(to)}`);
         return { delivered: true, reason: null };
     } catch (err) {
-        logger.error?.(`[MSG91] ${purpose} "${name}" to ${to} FAILED: ${err.message}`);
+        logger.error?.(`[MSG91] ${purpose} "${name}" to ${mobileForLog(to)} FAILED: ${err.message}`);
         return { delivered: false, reason: err.code === 'ECONNABORTED' ? 'timeout' : 'network' };
     }
 };

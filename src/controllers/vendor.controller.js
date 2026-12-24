@@ -5,6 +5,7 @@ const ApiError = require('../utils/apiError');
 const { asyncHandler } = require('../utils/helpers');
 const { generateVendorAccessToken, generateVendorRefreshToken, generateVendorHandoffToken, verifyVendorHandoffToken } = require('../utils/jwt');
 const { logVendorActivity } = require('../middleware/activityLogger');
+const { isProductionLike } = require('../utils/env');
 
 // ─── Admin CRUD ───────────────────────────────────────────────────────────────
 
@@ -67,14 +68,14 @@ const login = asyncHandler(async (req, res) => {
     // Use vendor-specific cookie names to not conflict with admin session
     res.cookie('vendor_access_token', accessToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 15 * 60 * 1000,
     });
     res.cookie('vendor_refresh_token', refreshToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
@@ -108,14 +109,14 @@ const impersonate = asyncHandler(async (req, res) => {
 
     res.cookie('vendor_access_token', accessToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 15 * 60 * 1000,
     });
     res.cookie('vendor_refresh_token', refreshToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
@@ -148,14 +149,14 @@ const handoff = asyncHandler(async (req, res) => {
 
     res.cookie('vendor_access_token', accessToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 15 * 60 * 1000,
     });
     res.cookie('vendor_refresh_token', refreshToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: isProductionLike(),
+        sameSite: isProductionLike() ? 'none' : 'lax',
         maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 

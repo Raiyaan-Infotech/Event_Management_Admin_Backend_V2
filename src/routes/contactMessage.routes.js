@@ -33,6 +33,8 @@ messages.get('/', view, m.list);
 messages.get('/stats', view, m.stats);
 messages.get('/options', view, m.options);
 messages.get('/export', view, m.exportCsv);
+messages.get('/alert-email', view, m.alertEmail);
+messages.put('/alert-email', edit, m.saveAlertEmail);
 messages.get('/:id', view, m.details);
 messages.get('/:id/follow-ups', view, m.history);
 messages.get('/:id/notes', view, m.notes);

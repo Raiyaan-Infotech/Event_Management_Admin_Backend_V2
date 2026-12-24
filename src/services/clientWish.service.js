@@ -4,6 +4,7 @@ const {
 } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { dropEventFiles } = require('./eventFile.service');
 const notificationService = require('./clientNotification.service');
 const gallery = require('./clientGallery.service');
 const notificationTrigger = require('./notificationTrigger.service');
@@ -277,12 +278,9 @@ const str = (v, max) => {
 
 const pick = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
 
-/** A stored file no longer used — removed from storage, best effort. */
-const dropFile = (url, companyId) => (url ? mediaService.deleteByUrl(url, companyId || 1).catch(() => null) : null);
-
-const dropMediaOf = (w, companyId) => Promise.all(
-    [...new Set([w.photo, w.video_url, w.thumbnail_url].filter(Boolean))].map((u) => dropFile(u, companyId)),
-);
+/** Files of a wish no longer used — removed from storage once no row shows them (eventFile.service). */
+const mediaOf = (w) => [w.photo, w.video_url, w.thumbnail_url];
+const dropFiles = (urls, eventId, companyId, eventDeleted = false) => dropEventFiles(urls, { eventId, companyId, eventDeleted });
 
 /** Photos on comments matching [where] — removed from storage with their wish / event. */
 const commentPhotosOf = async (where) => (await EventWishComment.findAll({
@@ -897,7 +895,7 @@ const update = async (clientId, wishId, body = {}) => {
     if (toText) Object.assign(data, NO_MEDIA, { post_type: 'text' });
     if (editsContent) Object.assign(data, editMark(wish, isOwner));
     await wish.update(data);
-    if (toText) await dropMediaOf(before, event.company_id);
+    if (toText) await dropFiles(mediaOf(before), event.id, event.company_id);
     if (flaggedNow) await notifyFlagged(event, wish);
     // Hide Wish → "Also hide their other wishes on this event".
     if (isOwner && data.is_hidden === 1 && wish.author_client_id && bool(body.all_from_writer, false)) {
@@ -918,7 +916,7 @@ const replaceMedia = async (clientId, wishId, file, body = {}) => {
     const before = wish.toJSON();
     const media = await storeMedia(event, file, body, before);
     await wish.update({ ...media, ...editMark(wish, isOwner) });
-    await dropMediaOf(before, event.company_id);
+    await dropFiles(mediaOf(before), event.id, event.company_id);
     return presentOne(wish, clientId, isOwner, event);
 };
 
@@ -929,8 +927,7 @@ const remove = async (clientId, wishId) => {
     const before = wish.toJSON();
     const commentPhotos = await commentPhotosOf({ wish_id: wish.id });
     await wish.destroy();
-    await dropMediaOf(before, event.company_id);
-    await Promise.all(commentPhotos.map((u) => dropFile(u, event.company_id)));
+    await dropFiles([...mediaOf(before), ...commentPhotos], event.id, event.company_id);
     return { removed: true };
 };
 
@@ -975,11 +972,8 @@ const setBlocked = async (clientId, wishId, blocked, options = {}) => {
     let removed = 0;
     if (bool(options.remove_wishes, false)) {
         const theirs = await EventWish.findAll({ where, raw: true });
-        for (const w of theirs) {
-            // eslint-disable-next-line no-await-in-loop
-            await dropMediaOf(w, event.company_id);
-        }
         removed = await EventWish.destroy({ where });
+        await dropFiles(theirs.flatMap(mediaOf), event.id, event.company_id);
         return { wish: null, removed };
     }
     return { wish: await presentOne(wish, clientId, true, event), removed };
@@ -1003,15 +997,9 @@ const menuHiddenFor = async (clientId, eventIds) => {
 
 /** Removes every wish file of a deleted event (with clientGallery.purgeEvent). */
 const purgeEvent = async (eventId) => {
-    for (const url of await commentPhotosOf({ event_id: eventId })) {
-        // eslint-disable-next-line no-await-in-loop
-        await dropFile(url, null);
-    }
+    const replyPhotos = await commentPhotosOf({ event_id: eventId });
     const rows = await EventWish.findAll({ where: { event_id: eventId }, raw: true });
-    for (const w of rows) {
-        // eslint-disable-next-line no-await-in-loop
-        await dropMediaOf(w, w.company_id);
-    }
+    await dropFiles([...rows.flatMap(mediaOf), ...replyPhotos], eventId, rows[0]?.company_id, true);
     await EventWish.destroy({ where: { event_id: eventId } });
 };
 
@@ -1148,7 +1136,7 @@ const removeComment = async (clientId, commentId) => {
     if (!isOwner && !mine) throw ApiError.forbidden('Only the organizer or the writer can delete this comment.');
     const photo = comment.photo;
     await comment.destroy();
-    if (photo) await dropFile(photo, comment.company_id);
+    await dropFiles([photo], comment.event_id, comment.company_id);
     return { removed: true };
 };
 

@@ -8,6 +8,7 @@ const compression = require('compression');
 const errorHandler = require('./middleware/errorHandler');
 const bodyTransform = require('./middleware/bodyTransform');
 const logger = require('./utils/logger');
+const { urlForLog } = require('./utils/logPrivacy');
 
 const app = express();
 
@@ -82,6 +83,7 @@ app.use(cors((req, cb) => {
   // refusal is also what stops a cross-site form post from using the cookies).
   cb(require('./utils/apiError').forbidden('This website is not allowed to call the API.'));
 }));
+morgan.token('url', (req) => urlForLog(req.originalUrl || req.url));
 app.use(morgan('dev'));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));

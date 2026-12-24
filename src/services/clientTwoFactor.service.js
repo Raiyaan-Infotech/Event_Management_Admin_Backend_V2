@@ -21,12 +21,15 @@ const ApiError = require('../utils/apiError');
  * scanned, and only then flips `is_enabled`. Enabling at setup would lock out
  * anybody who closed the tab halfway.
  *
- * ── ⚠ WHAT 2FA HERE DOES NOT COVER ──────────────────────────────────────────
- * The Flutter app signs in with a phone number and an OTP and is deliberately
- * NOT asked for a code (a product decision). So while 2FA protects the web
- * sign-in, the app remains a route in without it. The 2FA screen says this out
- * loud rather than implying the account is sealed.
+ * ── WHERE THE CODE IS ASKED (2026-12-24) ────────────────────────────────────
+ * Every sign-in on the website: password, Google / Facebook and mobile code. The mobile app has no
+ * screen for it yet, so it is refused with APP_MESSAGE instead of being a way around the code.
+ * Phones already signed in stay signed in.
  */
+
+/** Shown as it is by the app (a toast), and by web pages from before this change. */
+const APP_MESSAGE = 'This account uses two-step verification, which the app does not support yet. '
+    + 'Turn it off on the website (Settings, Security) to sign in here.';
 
 /*
   otplib's defaults are the interoperable ones — 6 digits, 30-second period,
@@ -133,7 +136,7 @@ const getStatus = async (client) => {
         covers: {
             web_sign_in: true,
             mobile_app: false,
-            note: 'The mobile app signs in with your phone number and a one-time code, and is not asked for an authenticator code.',
+            note: 'The mobile app cannot ask for this code yet, so while two-step verification is on you cannot sign in to the app. A phone that is already signed in stays signed in.',
         },
     };
 };
@@ -339,6 +342,7 @@ const deviceTrustMatches = async (clientId, tokenTfa) => {
 };
 
 module.exports = {
+    APP_MESSAGE,
     getStatus,
     beginSetup,
     confirmSetup,

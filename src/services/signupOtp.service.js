@@ -6,7 +6,8 @@
  * is accepted only with that code. SMS is tried too when it is switched on.
  *
  * The number has no account yet, so the code lives in its own table `signup_otps`, one row per
- * (vendor, dial code, number). The table is created on first use (CREATE TABLE IF NOT EXISTS),
+ * (vendor, dial code, number). The phone step after Google / Facebook sign-in uses the same codes
+ * (2026-12-24), so a code always belongs to the number it was sent to. The table is created on first use (CREATE TABLE IF NOT EXISTS),
  * so production needs no manual migration; the same SQL is in
  * src/database/migrations/sql/20261203-signup-otps.sql.
  *
@@ -17,9 +18,7 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { sequelize, Sequelize, WebsiteClient } = require('../models');
 const ApiError = require('../utils/apiError');
-const logger = require('../utils/logger');
-const msg91 = require('./msg91Whatsapp.service');
-const msg91Sms = require('./msg91Sms.service');
+const mobileCode = require('./mobileCode.service');
 
 const { Op, QueryTypes } = Sequelize;
 
@@ -81,15 +80,15 @@ const assertNumberUnused = async (vendorId, mobile) => {
     if (taken) throw ApiError.badRequest('An account with this mobile number already exists.');
 };
 
-/**
- * Step 1 - "Send OTP". Returns { expires_in, resend_in } (+ dev_code off production when
- * WhatsApp is switched off / not set up on this machine).
- */
-const requestSignupOtp = async (data = {}, rawVendorId) => {
-    const vendorId = resolveVendor(rawVendorId);
-    const num = parseNumber(data);
-    await assertNumberUnused(vendorId, num.mobile);
+/** What is hashed: the code, and the account it was made for. */
+const bound = (code, account) => (account ? `${code}|client:${account}` : code);
 
+/**
+ * Makes a code for a number, sends it and keeps its hash. Used by "Send OTP" on the sign-up form
+ * and by the phone step after Google / Facebook sign-in. Throws 503 when no code went out.
+ * [account]: the code works only for this account (and this full number); sign-up has none yet.
+ */
+const issueCode = async (vendorId, num, purpose, account = null) => {
     const existing = await findRow(vendorId, num);
     if (existing && existing.last_sent_at) {
         const wait = RESEND_SECONDS - Math.floor((Date.now() - new Date(existing.last_sent_at).getTime()) / 1000);
@@ -97,7 +96,7 @@ const requestSignupOtp = async (data = {}, rawVendorId) => {
     }
 
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-    const hash = await bcrypt.hash(code, 10);
+    const hash = await bcrypt.hash(bound(code, account), 10);
     const expires = new Date(Date.now() + CODE_TTL_SECONDS * 1000);
     await sequelize.query(
         `INSERT INTO signup_otps (vendor_id, dial_code, mobile, otp_hash, otp_expires_at, otp_attempts, last_sent_at)
@@ -107,45 +106,33 @@ const requestSignupOtp = async (data = {}, rawVendorId) => {
         { replacements: [vendorId, num.dialCode, num.mobile, hash, expires] },
     );
 
-    const [wa, sms] = await Promise.all([
-        msg91.sendOtp({ dialCode: num.dialCode, mobile: num.mobile, code, purpose: 'signup' }),
-        msg91Sms.sendOtp({ dialCode: num.dialCode, mobile: num.mobile, code, purpose: 'signup' }),
-    ]);
-    const delivered = wa.delivered || sms.delivered;
-    const isProd = process.env.NODE_ENV === 'production';
-    const switchedOff = ['disabled', 'not_configured'].includes(wa.reason);
-
-    if (!delivered) {
-        logger.error?.(`[Signup OTP] not sent to ${num.dialCode}${num.mobile.slice(-4).padStart(num.mobile.length, '•')}: wa=${wa.reason} sms=${sms.reason}`);
-        // On production, or when WhatsApp was ON but refused: no code went out, so say so
-        // (and clear it) instead of letting the person wait for nothing.
-        if (isProd || !switchedOff) {
-            await sequelize.query(
-                'UPDATE signup_otps SET otp_hash = NULL, otp_expires_at = NULL, last_sent_at = NULL WHERE vendor_id = ? AND dial_code = ? AND mobile = ?',
-                { replacements: [vendorId, num.dialCode, num.mobile] },
-            );
-            throw new ApiError('We could not send the code on WhatsApp right now. Please check the number and try again in a few minutes.', 503);
-        }
+    const { delivered, silent } = await mobileCode.deliver({ dialCode: num.dialCode, mobile: num.mobile, code, purpose });
+    // No code went out: say so (and clear it, so a retry need not wait) instead of letting the
+    // person wait for nothing. Only a development machine with WhatsApp off shows the code.
+    if (!delivered && !silent) {
+        await sequelize.query(
+            'UPDATE signup_otps SET otp_hash = NULL, otp_expires_at = NULL, last_sent_at = NULL WHERE vendor_id = ? AND dial_code = ? AND mobile = ?',
+            { replacements: [vendorId, num.dialCode, num.mobile] },
+        );
+        throw new ApiError('We could not send the code on WhatsApp right now. Please check the number and try again in a few minutes.', 503);
     }
 
     return {
         expires_in: CODE_TTL_SECONDS,
         resend_in: RESEND_SECONDS,
         delivered,
-        // Local machines with WhatsApp off: show the code so signup can still be tested.
-        ...(!delivered && !isProd ? { dev_code: code } : {}),
+        ...(silent ? { dev_code: code } : {}),
     };
 };
 
 /**
- * Checks the code for a number; a wrong one is counted. Returns a function that uses the
- * code up (call it once the account is created).
+ * Checks a code for a number; a wrong one is counted. `acceptAny` lets any value in (the testing
+ * switch, never passed by sign-up). Returns { proved, use }: `proved` = it was the right code,
+ * `use()` uses the code up.
  */
-const checkSignupOtp = async (data = {}, rawVendorId) => {
-    const vendorId = resolveVendor(rawVendorId);
-    const num = parseNumber(data);
-    const code = digitsOnly(data.otp);
-    if (code.length !== 6) throw ApiError.badRequest('Please enter the 6-digit OTP sent to your WhatsApp.');
+const checkCode = async (vendorId, num, otp, { acceptAny = false, account = null } = {}) => {
+    const code = digitsOnly(otp);
+    if (code.length !== 6 && !acceptAny) throw ApiError.badRequest('Please enter the 6-digit OTP sent to your WhatsApp.');
 
     const row = await findRow(vendorId, num);
     if (!row || !row.otp_hash || !row.otp_expires_at) {
@@ -157,15 +144,31 @@ const checkSignupOtp = async (data = {}, rawVendorId) => {
     if (row.otp_attempts >= MAX_ATTEMPTS) {
         throw ApiError.badRequest('Too many incorrect attempts. Please tap Send OTP again.');
     }
-    if (!(await bcrypt.compare(code, row.otp_hash))) {
+    const proved = code.length === 6 && await bcrypt.compare(bound(code, account), row.otp_hash);
+    if (!proved && !acceptAny) {
         const attempts = row.otp_attempts + 1;
-        await sequelize.query('UPDATE signup_otps SET otp_attempts = ? WHERE id = ?', { replacements: [attempts, row.id] });
+        await sequelize.query('UPDATE signup_otps SET otp_attempts = otp_attempts + 1 WHERE id = ?', { replacements: [row.id] });
         const left = MAX_ATTEMPTS - attempts;
         throw ApiError.badRequest(left > 0
             ? `That OTP is not correct. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.`
             : 'Too many incorrect attempts. Please tap Send OTP again.');
     }
-    return () => sequelize.query('DELETE FROM signup_otps WHERE id = ?', { replacements: [row.id] }).catch(() => {});
+    return {
+        proved,
+        use: () => sequelize.query('DELETE FROM signup_otps WHERE id = ?', { replacements: [row.id] }).catch(() => {}),
+    };
 };
 
-module.exports = { requestSignupOtp, checkSignupOtp, RESEND_SECONDS, CODE_TTL_SECONDS };
+/** Step 1 - "Send OTP". Returns { expires_in, resend_in, delivered } (+ dev_code in development with WhatsApp off). */
+const requestSignupOtp = async (data = {}, rawVendorId) => {
+    const vendorId = resolveVendor(rawVendorId);
+    const num = parseNumber(data);
+    await assertNumberUnused(vendorId, num.mobile);
+    return issueCode(vendorId, num, 'signup');
+};
+
+/** Checks the sign-up code. Returns a function that uses it up (call it once the account is created). */
+const checkSignupOtp = async (data = {}, rawVendorId) =>
+    (await checkCode(resolveVendor(rawVendorId), parseNumber(data), data.otp)).use;
+
+module.exports = { requestSignupOtp, checkSignupOtp, parseNumber, issueCode, checkCode, RESEND_SECONDS, CODE_TTL_SECONDS };

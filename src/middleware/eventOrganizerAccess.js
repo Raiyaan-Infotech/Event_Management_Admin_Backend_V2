@@ -2,7 +2,10 @@ const {
     Event, WebsiteClient, EventAgendaItem, EventNotification, EventFamilyMember,
     EventGalleryItem, EventGalleryCategory, EventParticipant, EventWish, EventWishComment,
     EventLiveStream, EventLiveStreamType, EventSocialLink, EventDownload, EventNearbyPlace,
+    EventMenu, Sequelize,
 } = require('../models');
+const mobileProof = require('../services/mobileProof.service');
+const { MENU_OF, OPEN } = require('../config/contactMenuRoutes');
 
 /**
  * Lets an event's ORGANIZER manage it (Jamal, 2026-10-13).
@@ -37,7 +40,13 @@ const {
  *
  * ⚠ Adding a route that works on an event's data? If its path is not one of
  * the shapes above, the organizer is locked out of it (safe, but a bug): add
- * it to [ITEM_ROUTES] / [QUERY_ROUTES].
+ * it to [ITEM_ROUTES] / [QUERY_ROUTES], and to config/contactMenuRoutes.js.
+ *
+ * ── 2026-12-24, SECURITY REVIEW ─────────────────────────────────────────────
+ * - Only a number the caller PROVED by a delivered code counts, compared whole with its country
+ *   code (mobileProof.service). A number somebody typed opens nothing.
+ * - The menus the owner allows the contact person hold here, not only on the screen.
+ * - A request may name one event only: any other `event_id` in it is refused.
  */
 
 const TTL_MS = 60 * 1000;
@@ -56,18 +65,19 @@ const forget = () => {
 /**
  * The events [caller] is the CONTACT PERSON of (and does not own), as
  * eventId -> ownerId — matched on the event's contact mobile (2026-10-26; no
- * client link any more). [caller] = { id, mobile, vendor_id } — a client, or
- * the id-0 stand-in of a contact person with no account.
+ * client link any more). [caller] = a client, or the id-0 stand-in of a contact
+ * person with no account, whose sign-in code went to that very number.
  */
 const organisedBy = async (caller) => {
-    if (!caller || !caller.mobile) return new Map();
-    const { nationalOf, eventsForNumber } = require('../services/eventOrganizer.service');
-    const national = nationalOf(caller.mobile);
-    const key = `${caller.vendor_id}:${national}:${caller.id}`;
+    if (!caller) return new Map();
+    const full = caller.is_contact_person ? caller.mobile_full : mobileProof.provedNumberOf(caller);
+    if (!full) return new Map();
+    const { eventsForNumber } = require('../services/eventOrganizer.service');
+    const key = `${caller.vendor_id}:${full}:${caller.id}`;
     const hit = organisedCache.get(key);
     if (hit && Date.now() - hit.at < TTL_MS) return hit.events;
 
-    const rows = await eventsForNumber(national, caller.vendor_id);
+    const rows = await eventsForNumber(full, caller.vendor_id);
     const events = new Map(
         rows
             .filter((r) => Number(r.website_client_id) !== Number(caller.id))
@@ -107,23 +117,27 @@ const ITEM_ROUTES = [
 /** List / stats calls that take the event as `event_id`. */
 const QUERY_ROUTES = /^\/(participants|rsvps)(\/(stats|capacity|export))?\/?$/;
 
+/** The number in a path only when it is the WHOLE piece: "/gallery/1e3" is row 1000 to a service. */
+const wholeId = (pattern, path) => {
+    const m = pattern.exec(path);
+    return m && (path[m[0].length] === undefined || path[m[0].length] === '/') ? Number(m[1]) : null;
+};
+
 const EVENT_PATH = /^\/events\/(\d+)(\/.*)?$/;
 /** Under /events/:id but the CALLER's own, not the event's. */
 const PERSONAL = /^\/events\/\d+\/wishlist\/?$/;
 const SPLASH_FOR_EVENT = /^\/splash-screens\/for-event\/(\d+)/;
 
 /** The event a request is about, when the request itself says so. */
-const targetEvent = async (req, organised) => {
-    const path = req.path;
-
-    const direct = EVENT_PATH.exec(path) || SPLASH_FOR_EVENT.exec(path);
-    if (direct) return PERSONAL.test(path) ? null : Number(direct[1]);
+const targetEvent = async (req, path, organised) => {
+    const direct = Number(EVENT_PATH.exec(path)?.[1]) || wholeId(SPLASH_FOR_EVENT, path);
+    if (direct) return PERSONAL.test(path) ? null : direct;
 
     for (const [pattern, Model] of ITEM_ROUTES) {
-        const m = pattern.exec(path);
-        if (m) {
+        const id = wholeId(pattern, path);
+        if (id) {
             // eslint-disable-next-line no-await-in-loop
-            const row = await Model.findByPk(Number(m[1]), { attributes: ['event_id'] });
+            const row = await Model.findByPk(id, { attributes: ['event_id'] });
             return row ? Number(row.event_id) : null;
         }
     }
@@ -139,18 +153,71 @@ const targetEvent = async (req, organised) => {
     */
     // Plans are per event (2026-12-16): a call that names the caller's own booked date is theirs.
     if (path === '/event-options' && !req.websiteClient.subscription_plan_id && !req.query?.booking_id) {
+        if (req.query?.event_id) return Number(req.query.event_id) || null;
         return Math.max(...organised.keys());
     }
     return null;
 };
 
-const refuse = (res, message) => res.status(403).json({ success: false, message });
+const refuse = (res, message, code) => res.status(403).json({ success: false, message, ...(code ? { code } : {}) });
+
+const asList = (value) => {
+    if (typeof value !== 'string') return Array.isArray(value) ? value : null;
+    try { return asList(JSON.parse(value)); } catch { return null; }
+};
+
+/**
+ * Whether the owner lets the contact person use the menu this path belongs to: no list = every
+ * menu; Default menus always; an additional one only when it is on the list — the rule the event
+ * itself is shown with (clientEvent.service limitForContactPerson).
+ */
+const menuAllowed = async (eventId, path) => {
+    const pieces = path.split('/');
+    const section = pieces[1] === 'events' ? (pieces[3] || '') : pieces[1];
+    if (OPEN.has(section)) return true;
+
+    const event = await Event.findByPk(eventId, { attributes: ['id', 'event_category_id', 'contact_menu_ids'], raw: true });
+    const allowed = asList(event?.contact_menu_ids);
+    if (!allowed) return true;
+    const slug = MENU_OF[section];
+    if (!slug) return false;
+
+    const ids = new Set(allowed.map(Number));
+    const menus = await EventMenu.findAll({
+        where: {
+            is_active: 1,
+            // A category's own copy of a menu is "gallery-2".
+            slug: { [Sequelize.Op.like]: `${slug}%` },
+        },
+        attributes: ['id', 'slug', 'is_default', 'event_category_id'],
+        raw: true,
+    });
+    // Default holds for its own event category only (the rule of clientQuickActions organisedMenuIds).
+    const isDefault = (m) => Number(m.is_default) === 1
+        && (!m.event_category_id || !event.event_category_id || Number(m.event_category_id) === Number(event.event_category_id));
+    return menus.some((m) => m.slug.replace(/-\d+$/, '') === slug && (isDefault(m) || ids.has(Number(m.id))));
+};
+
+/** Pins every `event_id` of the request to [eventId]; false when it names another event. */
+const pinEvent = (req, eventId) => {
+    for (const from of [req.query, req.body]) {
+        for (const key of ['event_id', 'eventId']) {
+            if (!from || typeof from !== 'object' || !(key in from)) continue;
+            const value = from[key];
+            if (value !== null && value !== '' && value !== undefined && Number(value) !== eventId) return false;
+            from[key] = eventId;
+        }
+    }
+    return true;
+};
 
 const eventOrganizerAccess = async (req, res, next) => {
     try {
         const caller = req.websiteClient;
         if (!caller) return next();
 
+        // Routes ignore upper and lower case, so the checks below must too.
+        const path = req.path.toLowerCase();
         const organised = await organisedBy(caller);
         // Nearly everybody: organises nothing, nothing to do, no extra query.
         if (!organised.size) return next();
@@ -158,17 +225,30 @@ const eventOrganizerAccess = async (req, res, next) => {
         // An organizer creates no events — only a client (who holds a plan) does.
         // A client with a booked date has no account plan any more (2026-12-16): creating from
         // their own booking is allowed (createEvent checks the booking is theirs).
-        if (req.method === 'POST' && /^\/events\/?$/.test(req.path) && !caller.subscription_plan_id && !req.body?.booking_id) {
+        if (req.method === 'POST' && /^\/events\/?$/.test(path) && !caller.subscription_plan_id && !req.body?.booking_id) {
             return refuse(res, 'Only the client can create events.');
         }
 
-        const eventId = await targetEvent(req, organised);
+        const eventId = await targetEvent(req, path, organised);
         const ownerId = eventId ? organised.get(eventId) : null;
         if (!ownerId) return next();
 
         // Full control of the event, short of removing it.
-        if (req.method === 'DELETE' && /^\/events\/\d+\/?$/.test(req.path)) {
+        if (req.method === 'DELETE' && /^\/events\/\d+\/?$/.test(path)) {
             return refuse(res, 'Only the client who owns this event can delete it.');
+        }
+
+        if (!pinEvent(req, eventId)) {
+            return refuse(res, 'This request names another event. Please open that event and try again.', 'event_not_allowed');
+        }
+
+        if (!await menuAllowed(eventId, path)) {
+            // Somebody who is also a participant of the event keeps what every participant has.
+            const participant = Number(caller.id) > 0 && await EventParticipant.count({
+                where: { event_id: eventId, participant_client_id: caller.id, is_blocked: false },
+            });
+            if (participant) return next();
+            return refuse(res, 'The event owner has not given you access to this section.', 'menu_not_allowed');
         }
 
         const owner = await ownerOf(ownerId);

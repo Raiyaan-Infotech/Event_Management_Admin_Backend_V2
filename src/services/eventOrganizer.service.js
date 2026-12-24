@@ -1,4 +1,5 @@
 const { Sequelize, Event, WebsiteClient } = require('../models');
+const { fullNumber, splitFull } = require('../utils/phone');
 
 const { Op, fn, col, where: sqlWhere } = Sequelize;
 
@@ -43,21 +44,19 @@ const dialOf = (raw) => {
     return digits.length > 10 ? `+${digits.slice(0, -10)}` : '+91';
 };
 
+/** `contact_phone` without the marks people type in a number. */
+const PLAIN_PHONE = ['-', '(', ')'].reduce((e, c) => fn('REPLACE', e, c, ''), fn('REPLACE', col('contact_phone'), ' ', ''));
+
 /**
- * Events whose organizer number is [national], inside one tenant.
- *
- * `contact_phone` is free text ("+91 98846 99435", "098846-99435"), so the
- * spaces and dashes are stripped in SQL before the suffix is compared. The
- * owner is joined for the tenant: an account of one vendor must never be
+ * Events of one tenant whose contact number ends with [digits], each with its full number:
+ * [{ event, full }], newest first. A contact number typed without a country code is read in the
+ * OWNER's country. The owner is joined for the tenant: an account of one vendor must never be
  * handed an event of another because two people share a number.
  */
-const eventsForNumber = async (national, vendorId) => {
-    if (!national) return [];
+const eventsEndingWith = async (digits, vendorId) => {
+    if (!digits || digits.length < 7) return [];
     const rows = await Event.findAll({
-        where: sqlWhere(
-            fn('REPLACE', fn('REPLACE', col('contact_phone'), ' ', ''), '-', ''),
-            { [Op.like]: `%${national}` },
-        ),
+        where: sqlWhere(PLAIN_PHONE, { [Op.like]: `%${digits}` }),
         attributes: [
             'id', 'website_client_id', 'company_id', 'organizer', 'organizer_image',
             'contact_phone', 'organizer_client_id', 'subscription_plan_id',
@@ -68,12 +67,32 @@ const eventsForNumber = async (national, vendorId) => {
 
     const owners = await WebsiteClient.unscoped().findAll({
         where: { id: [...new Set(rows.map((e) => e.website_client_id))] },
-        attributes: ['id', 'vendor_id'],
+        attributes: ['id', 'vendor_id', 'dial_code'],
         raw: true,
     });
-    const tenantOf = new Map(owners.map((o) => [Number(o.id), Number(o.vendor_id)]));
-    return rows.filter((e) => tenantOf.get(Number(e.website_client_id)) === Number(vendorId));
+    const ownerOf = new Map(owners.map((o) => [Number(o.id), o]));
+    return rows
+        .filter((e) => Number(ownerOf.get(Number(e.website_client_id))?.vendor_id) === Number(vendorId))
+        .map((event) => ({ event, full: fullNumber(ownerOf.get(Number(event.website_client_id)).dial_code, event.contact_phone) }));
 };
+
+/**
+ * Events whose contact number is exactly [number], country code included (2026-12-24: the last ten
+ * digits were enough before, so a foreign number with the same ending got in). A number without a
+ * country code is read as +91.
+ */
+const eventsForNumber = async (number, vendorId) => {
+    const full = fullNumber(null, number);
+    if (!full) return [];
+    const found = await eventsEndingWith(splitFull(full).national.slice(-7), vendorId);
+    return found.filter((f) => f.full === full).map((f) => f.event);
+};
+
+/**
+ * The key of a contact person's row in contact_person_logins: the bare number for India (as those
+ * rows always were), the full number for any other country, so two countries never share a code.
+ */
+const loginKeyOf = (full) => (/^\+91\d{10}$/.test(full) ? full.slice(3) : full);
 
 /**
  * ── CONTACT PERSON = THE EVENT'S CONTACT (Jamal, 2026-10-26) ─────────────
@@ -135,22 +154,35 @@ const syncEvent = async (event) => {
 /** How many events [client]'s number is the contact person of (not their own). */
 const claimForClient = async (client) => {
     if (!client) return 0;
-    const events = await eventsForNumber(nationalOf(client.mobile), client.vendor_id);
+    const events = await eventsForNumber(fullNumber(client.dial_code, client.mobile), client.vendor_id);
     return events.filter((e) => Number(e.website_client_id) !== Number(client.id)).length;
 };
 
 /**
  * The contact person behind a number with NO account: who they are, taken
  * from the newest event that names them. Null when no event has the number.
+ *
+ * `full` is the EVENT's number. The login code is sent there and the session is tied to it, so a
+ * number typed without a country code may be matched by its ending: it only picks whom to ask.
  */
 const contactPersonFor = async (mobile, vendorId) => {
-    const national = nationalOf(mobile);
-    const events = await eventsForNumber(national, vendorId);
-    if (!events.length) return null;
+    const typed = String(mobile || '').trim();
+    let full = fullNumber(null, typed);
+    let events = await eventsForNumber(full, vendorId);
+    if (!events.length && !typed.startsWith('+')) {
+        const found = await eventsEndingWith(typed.replace(/\D/g, '').replace(/^0+/, ''), vendorId);
+        const numbers = new Set(found.map((f) => f.full));
+        if (numbers.size !== 1) return null;
+        [full] = numbers;
+        events = found.map((f) => f.event);
+    }
+    if (!full || !events.length) return null;
     const newest = events[0];
+    const { dialCode, national } = splitFull(full);
     return {
+        full,
         mobile: national,
-        dialCode: dialOf(newest.contact_phone),
+        dialCode,
         vendorId: Number(vendorId),
         companyId: newest.company_id ?? null,
         name: String(newest.organizer || '').trim() || 'Contact Person',
@@ -208,8 +240,10 @@ const contactPersonCaller = (cp) => {
         plan: null,
         is_active: 1,
         is_contact_person: true,
+        mobile_confirmed: true,
+        mobile_confirm_needed: false,
     };
-    return { ...plain, toJSON: () => ({ ...plain }), get: () => ({ ...plain }) };
+    return { ...plain, mobile_full: cp.full, toJSON: () => ({ ...plain }), get: () => ({ ...plain }) };
 };
 
 module.exports = {
@@ -224,4 +258,5 @@ module.exports = {
     nationalOf,
     dialOf,
     eventsForNumber,
+    loginKeyOf,
 };

@@ -2,6 +2,8 @@ const crypto = require('crypto');
 const { Sequelize, sequelize, Event, Guest, GuestGroup, InvitationSend } = require('../models');
 const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
+const { escapeHtml: esc } = require('../utils/escapeHtml');
+const guard = require('./invitationSendGuard.service');
 
 /**
  * Invitations flow — step 3 "Share with Guests" and step 4 "Track Responses"
@@ -129,8 +131,7 @@ const renderInvite = (text, values) => String(text || '').split('\n').map((raw) 
     return line.replace(/\{(\w+)\}/g, (all, k) => (k in values ? values[k] : all));
 }).filter((l) => l !== null).join('\n');
 
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const linkify = (html) => html.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#e6007e">$1</a>');
+const linkify = (html) => html.replace(/(https?:\/\/[^\s<"]+)/g, '<a href="$1" style="color:#e6007e">$1</a>');
 const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 
 /*
@@ -141,12 +142,14 @@ const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 */
 const isHtmlMessage = (s) => /<\/?(p|br|div|strong|em|b|i|u|s|ol|ul|li|a|span|blockquote|h[1-6]|img)\b[^>]*>/i.test(String(s || ''));
 
+const decodeEntities = (s) => s.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
 /** HTML to plain text (for the guest's invite_message stamp and limits). */
-const htmlToText = (html) => String(html || '')
+const htmlToText = (html) => decodeEntities(String(html || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|blockquote)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/<[^>]+>/g, ''))
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
@@ -177,8 +180,8 @@ const sanitizeEmailHtml = (html) => {
         return inA ? t : linkify(t);
     };
     const attrsOf = (raw) => {
-        const map = {};
-        for (const m of raw.matchAll(/([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) map[m[1].toLowerCase()] = m[2] ?? m[3] ?? '';
+        const map = {}; // decoded: every value is escaped again when it is written
+        for (const m of raw.matchAll(/([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) map[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? '');
         return map;
     };
     const styleOf = (a) => {
@@ -740,6 +743,63 @@ const cleanPayload = (channel, raw, timezone) => {
 /** The asked-for send time, for the auto name only (checked properly below). */
 const scheduledAtRaw = (body) => { const d = body.scheduled_at ? new Date(body.scheduled_at) : null; return d && !Number.isNaN(d.getTime()) ? d : null; };
 
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** How long a repeat waits for the first request's result before it answers `sending`. */
+const REPEAT_WAIT_MS = 10_000;
+
+/** The answer to a repeated request: what the FIRST one did, read from its rows. Sends nothing. */
+const repeatAnswer = async (client, { batch_key: batchKey, picked }, { channels, audience, scheduledAt }) => {
+    // `recorded` on a connected channel = still going out.
+    const going = (r) => r.status === 'recorded' && r.channel !== 'whatsapp';
+    let rows;
+    for (const until = Date.now() + REPEAT_WAIT_MS; ; await pause(500)) {
+        rows = await InvitationSend.findAll({
+            where: { website_client_id: client.id, batch_key: batchKey },
+            attributes: ['guest_id', 'channel', 'status', 'failed_reason', 'campaign_name', 'sent_at'],
+            paranoid: false,
+            raw: true,
+        });
+        if (Date.now() >= until || !rows.some(going)) break;
+    }
+    const byChannel = {};
+    for (const ch of channels) {
+        const mine = rows.filter((r) => r.channel === ch);
+        const failed = mine.filter((r) => r.status === 'failed');
+        byChannel[ch] = {
+            recipients: mine.length,
+            delivered: mine.filter((r) => r.status === 'sent' || r.status === 'delivered').length,
+            failed: failed.length,
+            reasons: [...new Set(failed.map((r) => r.failed_reason))].slice(0, 3),
+            skipped: picked - mine.length,
+        };
+    }
+    const sum = (k) => Object.values(byChannel).reduce((n, c) => n + c[k], 0);
+    const recipients = new Set(rows.map((r) => r.guest_id)).size;
+    const real = channels.some((c) => c !== 'whatsapp');
+    let status = 'recorded';
+    if (rows.some((r) => r.status === 'scheduled')) status = 'scheduled';
+    else if (rows.some(going)) status = 'sending';
+    else if (real) status = !sum('delivered') && sum('failed') ? 'failed' : 'sent';
+    return {
+        batch_key: batchKey,
+        campaign_key: `${batchKey}.${channels[0]}`,
+        campaign_name: rows[0]?.campaign_name || null,
+        channel: channels[0],
+        channels,
+        by_channel: byChannel,
+        status,
+        recipients,
+        delivered: sum('delivered'),
+        failed: sum('failed'),
+        skipped: picked - recipients,
+        scheduled_at: scheduledAt,
+        sent_at: rows.find((r) => r.sent_at)?.sent_at || null,
+        audience,
+        delivery_connected: real,
+        duplicate: true,
+    };
+};
+
 const send = async (client, body = {}) => {
     const event = await ownEvent(client.id, body.event_id);
 
@@ -779,17 +839,34 @@ const send = async (client, body = {}) => {
         || autoCampaignName(channels[0], scheduledAtRaw(body) || new Date(), timezone);
     if (channels.includes('email') && !subject) throw ApiError.badRequest('Please enter the email subject.');
 
+    // Groups and individuals may be combined ("by Group or Individuals, or both").
+    const idsOf = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+    const groupIds = idsOf(body.group_ids);
+    const guestIds = idsOf(body.guest_ids);
+
     let scheduledAt = null;
     if (body.scheduled_at) {
         scheduledAt = new Date(body.scheduled_at);
         if (Number.isNaN(scheduledAt.getTime())) throw ApiError.badRequest('That is not a valid date and time.');
+    }
+
+    // A repeat of a send already taken: answer with that one (invitationSendGuard).
+    const requestKey = guard.cleanKey(body.request_key);
+    const contentHash = guard.sha256([
+        event.id, audience, channels, channels.map((ch) => [messageFor[ch], payloadFor[ch]]), subject,
+        String(body.campaign_name || '').trim(), templateCode, scheduledAt, groupIds, guestIds,
+    ]);
+    const answerFor = (first) => repeatAnswer(client, first, { channels, audience, scheduledAt });
+    if (requestKey) {
+        const first = await guard.findByKey(client.id, requestKey, contentHash);
+        if (first) return answerFor(first);
+    }
+
+    if (scheduledAt) {
         // A time already past is a mistake, not "send now".
         if (scheduledAt.getTime() < Date.now() - 60_000) throw ApiError.badRequest('That time has already passed. Choose a later time.');
     }
 
-    // Groups and individuals may be combined ("by Group or Individuals, or both").
-    const groupIds = (Array.isArray(body.group_ids) ? body.group_ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    const guestIds = (Array.isArray(body.guest_ids) ? body.guest_ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
     if (!groupIds.length && !guestIds.length) throw ApiError.badRequest('Choose at least one group or guest.');
 
     const or = [];
@@ -817,7 +894,18 @@ const send = async (client, body = {}) => {
     const batchKey = crypto.randomBytes(12).toString('hex');
     const status = scheduledAt ? 'scheduled' : 'recorded';
 
+    let first = null;
     const rows = await sequelize.transaction(async (t) => {
+        first = await guard.claim({
+            clientId: client.id,
+            key: requestKey,
+            contentHash,
+            guestIds: perChannel.map((p) => p.guests.map((g) => g.id).sort((a, b) => a - b)),
+            batchKey,
+            picked: picked.length,
+        }, t);
+        if (first) return [];
+
         const created = await InvitationSend.bulkCreate(perChannel.flatMap(({ ch, guests }) => guests.map((g) => ({
             website_client_id: client.id,
             event_id: event.id,
@@ -843,6 +931,8 @@ const send = async (client, body = {}) => {
         }
         return created;
     });
+    if (first) return answerFor(first);
+    guard.forgetOld(client.id).catch(() => {});
 
     // Email / In App now = really sent; WhatsApp stays `recorded` until a provider is connected.
     const byChannel = {};
@@ -883,6 +973,7 @@ const send = async (client, body = {}) => {
         sent_at: scheduledAt ? null : now,
         audience,
         delivery_connected: realChannels.length > 0,
+        duplicate: false,
     };
 };
 
@@ -1024,20 +1115,42 @@ const ownRow = async (clientId, id) => {
  * Delivers rows again, in place (Invitation History, 2026-12-15): the guest
  * stays ONE row of their campaign, so the campaign's counts stay true.
  * Rows are first put back to `recorded`; each deliverer then marks sent / failed.
+ *
+ * A double click (2026-12-24): one that went out in the last minute, or is still going out, is
+ * left alone. The rows are locked while they are taken, so two requests never take the same one.
  */
-const redeliver = async (client, event, rows) => {
-    if (!rows.length) return { sent: 0, failed: 0, reasons: [] };
+const RESEND_AFTER_MS = 60_000;
+const STILL_SENDING_MS = 10 * 60_000;
+const redeliver = async (client, event, asked) => {
     const now = new Date();
-    await InvitationSend.update(
-        { status: 'recorded', failed_reason: null, sent_at: now },
-        { where: { id: { [Op.in]: rows.map((r) => r.id) } } },
-    );
+    const before = (ms) => ({ [Op.or]: [null, { [Op.lt]: new Date(now.getTime() - ms) }] });
+    const rows = await sequelize.transaction(async (transaction) => {
+        const free = await InvitationSend.findAll({
+            where: {
+                id: { [Op.in]: asked.map((r) => r.id) },
+                [Op.or]: [
+                    { status: 'failed' },
+                    { status: { [Op.in]: ['sent', 'delivered'] }, sent_at: before(RESEND_AFTER_MS) },
+                    { status: 'recorded', sent_at: before(STILL_SENDING_MS) },
+                ],
+            },
+            order: [['id', 'ASC']],
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+        });
+        if (free.length) {
+            await InvitationSend.update(
+                { status: 'recorded', failed_reason: null, sent_at: now },
+                { where: { id: { [Op.in]: free.map((r) => r.id) } }, transaction },
+            );
+        }
+        return free;
+    });
+    if (!rows.length) throw ApiError.conflict('This invitation was sent just now. Please wait a minute before sending it again.');
     await Guest.update({ invited_at: now }, { where: { website_client_id: client.id, id: { [Op.in]: rows.map((r) => r.guest_id) } } });
     const ch = rows[0].channel;
-    if (ch === 'email') return deliverEmails(client, event, rows);
-    if (ch === 'in_app') return deliverInApp(event, rows);
-    if (ch === 'push') return deliverPush(event, rows);
-    return { sent: 0, failed: 0, reasons: [] };
+    const deliver = { email: () => deliverEmails(client, event, rows), in_app: () => deliverInApp(event, rows), push: () => deliverPush(event, rows) }[ch];
+    return { reasons: [], ...(await deliver()), recipients: rows.length };
 };
 
 /** Resend Invitation (one guest, View Details): the same row, delivered again now. */
@@ -1228,11 +1341,11 @@ const resendCampaign = async (client, key) => {
     const { channel, rows } = await ownCampaign(client.id, key);
     if (channel === 'whatsapp') throw ApiError.badRequest('WhatsApp is not connected yet.');
     if (rows.every((r) => r.status === 'scheduled')) throw ApiError.badRequest('This invitation has not gone out yet — it is scheduled.');
-    const todo = rows.filter((r) => r.status !== 'scheduled' && r.status !== 'recorded' && !r.opened_at);
+    const todo = rows.filter((r) => r.status !== 'scheduled' && !r.opened_at);
     if (!todo.length) throw ApiError.badRequest('Every guest has already opened this invitation.');
     const event = await ownEvent(client.id, rows[0].event_id);
     const out = await redeliver(client, event, todo);
-    return { recipients: todo.length, delivered: out.sent, failed: out.failed, reasons: out.reasons || [] };
+    return { recipients: out.recipients, delivered: out.sent, failed: out.failed, reasons: out.reasons };
 };
 
 /** Delete (whole campaign): its rows leave the history; a scheduled one is cancelled. Guests untouched. */

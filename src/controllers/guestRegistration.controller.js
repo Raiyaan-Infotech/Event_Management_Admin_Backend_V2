@@ -1,5 +1,7 @@
 const service = require('../services/guestRegistration.service');
+const joinEmail = require('../services/eventJoinEmail.service');
 const sessionService = require('../services/clientSession.service');
+const twoFactor = require('../services/clientTwoFactor.service');
 const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 const logger = require('../utils/logger');
@@ -37,6 +39,8 @@ const requestOtp = asyncHandler(async (req, res) => {
  */
 const verifyOtp = asyncHandler(async (req, res) => {
     const client = await service.verifyOtp(req.body);
+    // An existing account with two-step sign-in is not opened by a mobile code alone (2026-12-24).
+    if (await twoFactor.isEnabledFor(client.id)) throw ApiError.forbidden(twoFactor.APP_MESSAGE);
     const { accessToken, refreshToken } = await sessionService.issueSession({ client, req });
 
     logger.logRequest(req, `Guest registration verified: client ${client.id}`);
@@ -50,6 +54,41 @@ const verifyOtp = asyncHandler(async (req, res) => {
             expires_in: 15 * 60,
         },
         'Mobile number verified',
+    );
+});
+
+/** Public event, by email: send the code. See eventJoinEmail.service. */
+const requestEmailCode = asyncHandler(async (req, res) => {
+    const result = await joinEmail.requestCode(req.body);
+    logger.logRequest(req, 'Event join email code requested');
+    return ApiResponse.success(res, result, 'Verification code sent to your email.');
+});
+
+/** Public event, by email: check the code. Answers with a join ticket, not a session. */
+const verifyEmailCode = asyncHandler(async (req, res) => {
+    const result = await joinEmail.verifyCode(req.body);
+    logger.logRequest(req, 'Event join email verified');
+    return ApiResponse.success(res, result, 'Email verified');
+});
+
+/** Public event, by email: Confirm. Account + participant, then the same session as verifyOtp. */
+const confirmEmailJoin = asyncHandler(async (req, res) => {
+    const { client, joined } = await joinEmail.confirm(req.body);
+    const { accessToken, refreshToken } = await sessionService.issueSession({ client, req });
+    logger.logRequest(req, `Client ${client.id} joined event ${joined.event.id} by email`);
+    return ApiResponse.success(
+        res,
+        {
+            event: joined.event,
+            created: joined.created,
+            client,
+            access_token: accessToken,
+            refresh_token: refreshToken,
+            token_type: 'Bearer',
+            expires_in: 15 * 60,
+        },
+        joined.created ? 'You have joined the event' : 'Your details have been updated',
+        joined.created ? 201 : 200,
     );
 });
 
@@ -130,6 +169,7 @@ const participantsDirectory = asyncHandler(async (req, res) => {
 module.exports = {
     access,
     requestToJoin,
+    requestEmailCode, verifyEmailCode, confirmEmailJoin,
     resolve, requestOtp, verifyOtp, join, myEvents, myRsvp, submitMyRsvp,
     participantsDirectory,
 };

@@ -257,7 +257,7 @@ const preview = async (id, sampleData = {}, companyId = undefined) => {
     let body = fullBody;
 
     subject = emailSenderService.replaceVariables(subject, allVariables);
-    body = emailSenderService.replaceVariables(body, allVariables);
+    body = emailSenderService.replaceVariables(body, allVariables, { html: true });
 
     logger.logDB('preview', MODEL_NAME, id);
 
@@ -315,7 +315,7 @@ const render = async (slug, data = {}, companyId = undefined) => {
     const allVariables = { ...defaultVariables, ...data };
 
     const subject = emailSenderService.replaceVariables(template.subject || '', allVariables);
-    const body = emailSenderService.replaceVariables(fullBody, allVariables);
+    const body = emailSenderService.replaceVariables(fullBody, allVariables, { html: true });
 
     return { subject, body };
   } catch (error) {

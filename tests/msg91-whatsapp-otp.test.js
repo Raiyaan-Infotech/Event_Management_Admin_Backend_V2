@@ -8,6 +8,12 @@
  */
 const axios = require('axios');
 
+// The admin's MSG91 page in the database wins over the variables set below; leave it out.
+const settings = require('../src/services/msg91Settings.service');
+settings.load = async () => null;
+settings.current = () => null;
+process.env.MSG91_OTP_ENABLED = 'true'; // safe: axios.post is replaced
+
 const msg91 = require('../src/services/msg91Whatsapp.service');
 
 let passed = 0;
@@ -55,6 +61,7 @@ const env = (vars) => {
 };
 
 const CONFIGURED = {
+    MSG91_OTP_ENABLED: 'true',
     MSG91_WA_AUTHKEY: 'test-authkey',
     MSG91_OTP_TEMPLATE: 'otp_template',
     MSG91_WA_NUMBER: '919999888877',

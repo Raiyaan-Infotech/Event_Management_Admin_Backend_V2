@@ -4,7 +4,7 @@ const {
 } = require('../models');
 const crud = require('./crud.service');
 const ApiError = require('../utils/apiError');
-const { checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot } = require('./appStudioSchema');
+const { checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot, isDayDesign, DESIGN_DAYS } = require('./appStudioSchema');
 const {
     parse, toId, resolvePalette, listComponents, libraryLook, withLibraryLook, LOOK_IDS, loadContext, designHash,
 } = require('./appStudioContext');
@@ -21,7 +21,7 @@ const media = require('./media.service');
  *                                  draft changed since the builder loaded it
  *   publish(id)                    Publish: the draft, plus the real values of every library
  *                                  id and palette role, becomes the published design
- *   savePicture(id, version, file) the picture of that published version, made by the admin
+ *   savePicture(id, version, file, …, day) the picture of that published version, made by the admin
  *                                  portal: the preview picture of the design's home theme
  *   validate(json)                 every problem of a pasted design in plain words (Create
  *                                  Theme, Import JSON); a new theme also needs a look
@@ -51,7 +51,12 @@ const loadWithSchema = async (id, companyId) => {
 /** Did an asset the theme was published with change since? (its version is in the snapshot) */
 const libraryChanged = async (published, companyId) => {
     const { fonts, icons, palette } = published?.theme || {};
-    const checks = [[AppStudioFont, fonts?.heading], [AppStudioFont, fonts?.body], [AppStudioIconSet, icons], [AppStudioPalette, palette]].filter(([, used]) => used?.id);
+    // Days share palettes: each one is looked up once.
+    const palettes = new Map([palette, ...(published?.screens || []).map((s) => s.palette)].filter((p) => p?.id).map((p) => [p.id, p]));
+    const checks = [
+        [AppStudioFont, fonts?.heading], [AppStudioFont, fonts?.body], [AppStudioIconSet, icons],
+        ...[...palettes.values()].map((p) => [AppStudioPalette, p]),
+    ].filter(([, used]) => used?.id);
     const rows = await Promise.all(checks.map(([Model, used]) => Model.findOne({ where: { id: used.id, company_id: companyId }, attributes: ['version'] })));
     return rows.some((r, i) => r && r.version !== checks[i][1].version);
 };
@@ -103,9 +108,21 @@ const presentDesign = async (row, companyId) => {
 const NO_LIBRARY = 'No project library is uploaded yet. Upload it in App Studio → Project library first. Only a JSON that names its own headingFontId, bodyFontId, iconSetId and paletteId works without it.';
 
 /** Pictures savePicture stored: replaced by the next one, so the old file can go. */
-const pictureName = (id, version, ext) => `app-studio-design-${id}-v${version}.${ext}`;
-const OWN_PICTURE = /^app-studio-design-\d+-v\d+\.(webp|jpg|png)$/;
+const pictureName = (id, version, ext, day) => `app-studio-design-${id}-v${version}${blank(day) ? '' : `-day${Number(day)}`}.${ext}`;
+const OWN_PICTURE = /^app-studio-design-\d+-v\d+(-day\d)?\.(webp|jpg|png)$/;
 const PICTURE_TYPES = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
+
+/** A Multi Day home theme needs a design with day screens, a Single Day one a design without. */
+const assertDaysMatch = (design, multi) => {
+    if (isDayDesign(design) === multi) return;
+    throw ApiError.badRequest(multi
+        ? `This is a Multi Day theme: its design needs a screen for each of the ${DESIGN_DAYS} days.`
+        : 'This design has a screen for each day. It only fits a Multi Day theme.');
+};
+const assertFitsHomeTheme = async (id, design) => {
+    const theme = await HomeScreenTemplate.findOne({ where: { app_studio_theme_id: id }, attributes: ['screen_type'], raw: true });
+    if (theme) assertDaysMatch(design, theme.screen_type === 'multi');
+};
 
 const blank = (v) => v === undefined || v === null || v === '';
 
@@ -172,6 +189,7 @@ const service = crud.build({
                 throw ApiError.conflict('Someone saved this theme after you opened it. Reload to get the latest design.');
             }
             const clean = cleanSchema(schema, metaFor(row, Number(row.version) || 0), await loadContext(schema, companyOf(row, companyId)));
+            await assertFitsHomeTheme(row.id, clean);
             // Only the row it was loaded at: a save racing another one changes nothing (409).
             const [n] = await AppStudioTheme.update(
                 { draft_schema: clean, draft_revision: current + 1, updated_by: userId },
@@ -186,6 +204,7 @@ const service = crud.build({
             const draft = parse(row.draft_schema);
             if (!draft) throw ApiError.badRequest('Save the design before publishing it.');
             const version = (Number(row.version) || 0) + 1;
+            await assertFitsHomeTheme(row.id, draft);
             const ctx = await loadContext(draft, companyOf(row, companyId));
             const snapshot = {
                 ...buildSnapshot(cleanSchema(draft, metaFor(row, version), ctx), ctx),
@@ -203,9 +222,10 @@ const service = crud.build({
 
         /**
          * The home theme's preview picture, sent right after each publish. Only for the version
-         * that is live now: a slow one never replaces the picture of a newer publish.
+         * that is live now: a slow one never replaces the picture of a newer publish. A Multi Day
+         * theme gets one per design day (`day` 1..7); Day 1's is also its main picture.
          */
-        savePicture: async (id, version, file, userId = null, companyId = undefined) => {
+        savePicture: async (id, version, file, userId = null, companyId = undefined, day = null) => {
             const ext = PICTURE_TYPES[file?.mimetype];
             if (!ext) throw ApiError.badRequest('Send the picture as a WebP, JPG or PNG file.');
             const design = toId(id);
@@ -215,22 +235,33 @@ const service = crud.build({
                 if (!row || companyOf(row, companyId) !== company) throw ApiError.notFound(NOT_FOUND);
                 if (!row.version || Number(row.version) !== Number(version)) throw ApiError.conflict('This design was published again. Its newer picture is used.');
                 const theme = await HomeScreenTemplate.findOne({
-                    where: { app_studio_theme_id: design }, attributes: ['id', 'screen_type', 'image_url', 'image_name'], ...options,
+                    where: { app_studio_theme_id: design }, attributes: ['id', 'screen_type', 'image_url', 'image_name', 'day_images'], ...options,
                 });
-                if (!theme || theme.screen_type === 'multi') throw ApiError.badRequest('This design has no Single Day theme to show its picture on.');
+                if (!theme) throw ApiError.badRequest('This design has no home screen theme to show its picture on.');
+                const multi = theme.screen_type === 'multi';
+                if (multi && !(Number.isInteger(Number(day)) && day >= 1 && day <= DESIGN_DAYS)) throw ApiError.badRequest(`Say which day this picture is of (1 to ${DESIGN_DAYS}).`);
+                if (!multi && !blank(day)) throw ApiError.badRequest('A Single Day theme has one picture, without a day.');
                 return theme;
             };
             await themeFor(); // before anything is stored
 
-            const name = pictureName(design, Number(version), ext);
+            const name = pictureName(design, Number(version), ext, day);
             const stored = await media.upload({ ...file, originalname: name }, { folder: 'home-screen-themes' }, company);
             let old;
             try {
                 old = await sequelize.transaction(async (transaction) => {
                     const theme = await themeFor({ transaction, lock: transaction.LOCK.UPDATE });
-                    const before = { url: theme.image_url, name: theme.image_name };
-                    await theme.update({ image_url: stored.url, image_name: name, image_size: stored.size ?? file.size, updated_by: userId }, { transaction });
-                    return before;
+                    const picture = { image_url: stored.url, image_name: name, image_size: stored.size ?? file.size };
+                    if (blank(day)) {
+                        const before = { url: theme.image_url, name: theme.image_name };
+                        await theme.update({ ...picture, updated_by: userId }, { transaction });
+                        return before;
+                    }
+                    const list = parse(theme.day_images) || [];
+                    const before = list.find((d) => Number(d.day) === Number(day));
+                    const days = [...list.filter((d) => d !== before), { day: Number(day), ...picture }].sort((a, b) => a.day - b.day);
+                    await theme.update({ day_images: days, ...(Number(day) === 1 ? picture : {}), updated_by: userId }, { transaction });
+                    return { url: before?.image_url, name: before?.image_name };
                 });
             } catch (e) {
                 await media.deleteByUrl(stored.url, company);
@@ -261,9 +292,10 @@ const service = crud.build({
         },
 
         /** The first design of a theme, for saving with it: checked again here, or a 400 with every problem. */
-        firstDesign: async (raw, companyId, paletteId) => {
+        firstDesign: async (raw, companyId, paletteId, multi = false) => {
             const { errors, design } = await service.validate(raw, companyId, { forNew: true, paletteId });
             if (errors.length) throw designProblem(errors);
+            assertDaysMatch(design, multi);
             return design;
         },
 
@@ -296,7 +328,10 @@ const service = crud.build({
         getFormat: async (query, companyId) => {
             const asked = { headingFontId: toId(query.heading_font_id), bodyFontId: toId(query.body_font_id), iconSetId: toId(query.icon_set_id), paletteId: toId(query.palette_id) };
             const theme = withLibraryLook(Object.fromEntries(Object.entries(asked).filter(([, id]) => id)), await libraryLook(companyId || 1));
-            const ctx = await loadContext({ theme }, companyId || 1);
+            const [ctx, palettes] = await Promise.all([
+                loadContext({ theme }, companyId || 1),
+                AppStudioPalette.findAll({ where: { company_id: companyId || 1, is_active: 1 }, attributes: ['id', 'name'], order: [['name', 'ASC']] }),
+            ]);
             for (const [key, asset] of [['headingFontId', ctx.fonts.heading], ['bodyFontId', ctx.fonts.body], ['iconSetId', ctx.iconSet], ['paletteId', ctx.palette]]) if (!asset) delete theme[key];
             const components = [...ctx.components.values()].filter((c) => c.is_active);
             const { heading, body } = ctx.fonts;
@@ -326,6 +361,7 @@ const service = crud.build({
                     'Properties of kind "items" are a list of objects with the named fields; action is { type, target } with a type from "actions" of that property.',
                     'In a bottom bar, "raised": true on ONE item draws it in a filled circle, like the Scan QR button of the app (icon scan_qr, action open_app_page scan_qr, in the middle of 5 items). Leave it out on the others.',
                     'Properties of kind "menuIcons" are { "<menu name>": { "icon": "...", "label": "optional" } } with names from "menus". They only choose icons: which menus show is the client\'s choice, and one without an icon here gets defaultIcon. Never build a fixed menu list from other components.',
+                    `A Multi Day design has one screen per day: "day" 1 to ${DESIGN_DAYS}, all ${DESIGN_DAYS} of them, Day 1 first. An event of fewer days uses some of them, in any order, so never write "Day 2" on one. The Home item of each day's bottom bar opens that same screen. A screen can have its own colours: "paletteId" with an id from "palettes". A Single Day design has no "day".`,
                     'curved_hero and top_buttons sit on the page itself (parentId null); top_buttons at most once per screen. A bottom bar stays at the bottom edge of the screen.',
                     'Pictures (properties of kind "image") are https links; leave them out when there is none.',
                     'Components with status "planned" can be saved but not published yet.',
@@ -335,6 +371,7 @@ const service = crud.build({
                     fonts: { heading: describeFont(heading), body: describeFont(body) },
                     palette: ctx.palette ? { name: ctx.palette.name, light: ctx.palette.light, dark: ctx.palette.dark } : null,
                 },
+                palettes: palettes.map((p) => ({ id: p.id, name: p.name })),
                 colorRoles: ctx.palette ? catalog.COLOR_ROLES : [],
                 icons: { library: ctx.iconSet ? ctx.iconSet.name : 'built-in', names: iconNames },
                 menus: Object.fromEntries(Object.entries(catalog.MENUS).map(([slug, m]) => [slug, { label: m.label, suggestedIcon: m.icons.find((n) => known.has(n)) || null }])),

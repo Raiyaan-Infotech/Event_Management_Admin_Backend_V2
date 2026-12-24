@@ -16,6 +16,7 @@ const audience = asyncHandler(async (req, res) => {
 
 const send = asyncHandler(async (req, res) => {
     const data = await service.send(req.websiteClient, req.body);
+    if (data.duplicate) return ApiResponse.success(res, data, 'This invitation was already sent; it was not sent again.');
     return ApiResponse.created(
         res,
         data,

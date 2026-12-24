@@ -1,6 +1,7 @@
 const { Sequelize, EventAgendaItem, Event, EventMenu, EventParticipant, WebsiteClient } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 
 /**
  * An event's agenda / schedule — replaces the app's sample timeline.
@@ -271,6 +272,7 @@ const nextSort = async (eventId) => {
 const create = async (clientId, eventId, body = {}) => {
     const event = await resolveEvent(clientId, eventId);
     const data = normalise(body, event);
+    await checkImages(data.images, event);
     const row = await EventAgendaItem.create({
         ...data,
         event_id: event.id,
@@ -282,19 +284,19 @@ const create = async (clientId, eventId, body = {}) => {
     return present(row);
 };
 
-/** Stored images an update or delete drops — removed from storage, best effort. */
-const deleteImages = (urls) => Promise.all(
-    urls.map((u) => mediaService.deleteFile(u).catch(() => null))
-);
+/** The images must be files of this event (or already on the item). */
+const checkImages = (images, event, current = []) => Promise.all((images || []).map((u) =>
+    assertEventFile(u, event, { current, message: 'Please upload the agenda image again.' })));
 
 const update = async (clientId, itemId, body = {}) => {
     const item = await resolveItem(clientId, itemId);
     const event = await resolveEvent(clientId, item.event_id);
     const before = imagesOf(item.images);
     const data = normalise(body, event, item);
+    await checkImages(data.images, event, before);
     const prev = item.toJSON();
     await item.update(data);
-    if (data.images) await deleteImages(before.filter((u) => !data.images.includes(u)));
+    if (data.images) await dropEventFiles(before.filter((u) => !data.images.includes(u)), { eventId: event.id, companyId: item.company_id });
     // Guests are told only about what they see change: title, day, time, place.
     const seen = (f, v) => (v == null ? '' : /time$/.test(f) ? hhmm(v) : /date$/.test(f) ? String(v).slice(0, 10) : String(v).trim());
     if (['title', 'agenda_date', 'end_date', 'start_time', 'end_time', 'location'].some((f) => f in data && seen(f, prev[f]) !== seen(f, item[f]))) {
@@ -340,12 +342,8 @@ const remove = async (clientId, itemId) => {
     await item.destroy();
     queueAgendaNotice(eventId, item, 'removed');
 
-    // A duplicated item shares its images — keep any URL another item still uses.
-    if (images.length) {
-        const others = await EventAgendaItem.findAll({ where: { event_id: eventId }, attributes: ['images'] });
-        const inUse = new Set(others.flatMap((o) => imagesOf(o.images)));
-        await deleteImages(images.filter((u) => !inUse.has(u)));
-    }
+    // A duplicated item shares its images: a file another row still shows stays.
+    await dropEventFiles(images, { eventId, companyId: item.company_id });
     return { removed: true };
 };
 

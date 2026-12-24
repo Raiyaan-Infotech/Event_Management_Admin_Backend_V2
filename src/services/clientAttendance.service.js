@@ -59,7 +59,7 @@ const present = (p, event, client) => {
         name: name || client?.name || 'Participant',
         photo: p.photo || client?.avatar_url || null,
         dial_code: p.dial_code || client?.dial_code || '+91',
-        mobile: p.mobile || client?.mobile || null,
+        mobile: p.mobile || client?.mobile || p.unverified_mobile || null,
         email: p.email || client?.email || null,
         relation: relationOf(p),
         relationship: p.relationship || null,

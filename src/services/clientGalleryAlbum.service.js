@@ -2,6 +2,7 @@ const { Sequelize, Event, EventGalleryAlbum, EventGalleryItem, EventParticipant 
 const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 
 /**
  * Gallery ALBUMS — slideshows from the event's gallery photos (Gallery web
@@ -52,7 +53,7 @@ const seconds = (v, fallback) => {
 };
 
 const ownEvent = async (clientId, rawId) => {
-    const event = await Event.findOne({ where: { id: Number(rawId) || 0, website_client_id: clientId }, attributes: ['id', 'company_id'] });
+    const event = await Event.findOne({ where: { id: Number(rawId) || 0, website_client_id: clientId }, attributes: ['id', 'company_id', 'website_client_id'] });
     if (!event) throw ApiError.notFound('That event is not on your account.');
     return event;
 };
@@ -111,7 +112,8 @@ const list = async (clientId, eventId) => {
 };
 
 /** Validate a create / update body into model fields; `current` = update. */
-const normalise = async (eventId, body, current = null) => {
+const normalise = async (event, body, current = null) => {
+    const eventId = event.id;
     const has = (f) => Object.prototype.hasOwnProperty.call(body, f);
     const data = {};
     if (!current || has('name')) {
@@ -122,6 +124,7 @@ const normalise = async (eventId, body, current = null) => {
     if (has('cover_image')) {
         const c = text(body.cover_image, 500);
         if (c && !MEDIA_URL.test(c)) throw ApiError.badRequest('Invalid cover image.');
+        await assertEventFile(c, event, { current: current?.cover_image, message: 'Please choose the cover image again.' });
         data.cover_image = c;
     }
     if (has('intro_enabled')) data.intro_enabled = on(body.intro_enabled);
@@ -138,6 +141,7 @@ const normalise = async (eventId, body, current = null) => {
     if (has('music_url')) {
         const m = text(body.music_url, 500);
         if (m && !MEDIA_URL.test(m)) throw ApiError.badRequest('Invalid music file.');
+        await assertEventFile(m, event, { current: current?.music_url, message: 'Please upload the song again.' });
         data.music_url = m;
     }
     if (has('music_name')) data.music_name = text(body.music_name, 200);
@@ -177,7 +181,7 @@ const one = async (row) => (await load(row.event_id, { id: row.id }))[0];
 
 const create = async (clientId, eventId, body = {}) => {
     const event = await ownEvent(clientId, eventId);
-    const data = await normalise(event.id, body);
+    const data = await normalise(event, body);
     const last = await EventGalleryAlbum.max('sort_order', { where: { event_id: event.id } });
     const row = await EventGalleryAlbum.create({
         intro_enabled: true, intro_animation: 'fade_slide_up', intro_seconds: 5, slide_seconds: 5,
@@ -188,15 +192,15 @@ const create = async (clientId, eventId, body = {}) => {
     return one(row);
 };
 
-/** A replaced or removed song / cover is deleted from storage, best effort. */
-const drop = (url, companyId) => (url ? mediaService.deleteFile(url, companyId || 1).catch(() => null) : null);
+/** A replaced or removed song is deleted from storage once nothing plays it. */
+const drop = (url, row) => dropEventFiles(url, { eventId: row.event_id, companyId: row.company_id });
 
 const update = async (clientId, albumId, body = {}) => {
     const row = await getOwned(clientId, albumId);
-    const before = { music: row.music_url, cover: row.cover_image };
-    const data = await normalise(row.event_id, body, row);
+    const before = { music: row.music_url };
+    const data = await normalise({ ...row.toJSON(), id: row.event_id }, body, row);
     await row.update(data);
-    if (before.music && before.music !== row.music_url) await drop(before.music, row.company_id);
+    if (before.music && before.music !== row.music_url) await drop(before.music, row);
     return one(row);
 };
 
@@ -204,7 +208,7 @@ const remove = async (clientId, albumId) => {
     const row = await getOwned(clientId, albumId);
     const music = row.music_url;
     await row.destroy();
-    await drop(music, row.company_id);
+    await drop(music, row);
     return { removed: true };
 };
 

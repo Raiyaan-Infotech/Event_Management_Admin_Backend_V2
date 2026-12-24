@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
+const { isProductionLike } = require('./env');
 
 // Read secrets at call time (not module load time) so they work
 // even when .env is written after server startup (install wizard)
@@ -46,8 +47,8 @@ const verifyRefreshToken = (token) => {
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+  get secure() { return isProductionLike(); },
+  get sameSite() { return isProductionLike() ? 'none' : 'lax'; },
 };
 
 const setTokenCookies = (res, accessToken, refreshToken) => {
@@ -173,6 +174,8 @@ const generateContactPersonAccessToken = (cp) => jwt.sign(
   {
     type: 'contact_person',
     mobile: cp.mobile,
+    // The full number whose code was really checked; a token without it is refused (2026-12-24).
+    full: cp.full,
     dialCode: cp.dialCode || '+91',
     vendorId: cp.vendorId,
     companyId: cp.companyId || null,
@@ -182,7 +185,7 @@ const generateContactPersonAccessToken = (cp) => jwt.sign(
 );
 
 const generateContactPersonRefreshToken = (cp) => jwt.sign(
-  { type: 'contact_person', mobile: cp.mobile, vendorId: cp.vendorId, jti: uuidv4() },
+  { type: 'contact_person', mobile: cp.mobile, full: cp.full, vendorId: cp.vendorId, jti: uuidv4() },
   getRefreshSecret(),
   { expiresIn: '30d' },
 );
@@ -225,9 +228,10 @@ const verifyClientHandoffToken = (token) => {
  * real access. It proves only "this password was correct a moment ago" — the
  * code check still has to happen before anything is issued.
  */
-const generateWebsiteClient2faChallengeToken = (client) => {
+/** `extra`: what to remember until the code is right. Google / Facebook { social, link }, mobile { unproved }. */
+const generateWebsiteClient2faChallengeToken = (client, extra = {}) => {
   return jwt.sign(
-    { id: client.id, type: 'website_client_2fa_challenge' },
+    { ...extra, id: client.id, type: 'website_client_2fa_challenge' },
     getAccessSecret(),
     { expiresIn: '10m' }
   );

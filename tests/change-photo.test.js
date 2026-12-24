@@ -94,13 +94,13 @@ const callController = (handler, req) => new Promise((resolve, reject) => {
         // ── Family member ─────────────────────────────────────────────────
         const f = await family.create(client, event.id, {
             first_name: 'PhotoTest', last_name: 'Family', side: 'groom', relationship: 'Uncle',
-            mobile: '9822211111', notes: 'keep me', photo: '/uploads/test/old-f.jpg',
+            mobile: '9822211111', notes: 'keep me', photo: `/uploads/guests/${client}/old-f.jpg`,
         });
         madeFamily.push(f.id);
         const fBefore = await family.getOne(client, f.id);
-        await family.update(client, f.id, { photo: '/uploads/test/new-f.jpg' });
+        await family.update(client, f.id, { photo: `/uploads/guests/${client}/new-f.jpg` });
         const fAfter = await family.getOne(client, f.id);
-        ok('family: the photo changed', fAfter.photo === '/uploads/test/new-f.jpg', `got ${fAfter.photo}`);
+        ok('family: the photo changed', fAfter.photo === `/uploads/guests/${client}/new-f.jpg`, `got ${fAfter.photo}`);
         const fDiff = same(fBefore, fAfter, ['full_name', 'first_name', 'last_name', 'side', 'relationship', 'mobile', 'notes', 'sort_order']);
         ok('family: nothing else changed (name, side, relation, order)', fDiff.length === 0, fDiff.join(', '));
 

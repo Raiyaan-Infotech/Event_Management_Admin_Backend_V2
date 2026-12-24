@@ -61,7 +61,7 @@ const refused = async (fn) => {
         stream_date: event.start_date,
         stream_time: '10:00',
         description: 'Join us live',
-        cover_image: '/uploads/test/live-cover.jpg',
+        cover_image: `/uploads/event-live-streams/${event.id}/live-cover.jpg`,
     };
 
     try {

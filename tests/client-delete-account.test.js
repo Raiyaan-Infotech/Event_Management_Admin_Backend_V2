@@ -13,7 +13,9 @@
  * account. Two paths now, because a social-only client has no password to give:
  *
  *   password account  ->  `password` required and verified with bcrypt
- *   social account    ->  `confirm_email` must match the account's own address
+ *   social account    ->  a code sent to its own mobile or confirmed email (2026-12-24; typing the
+ *                         email no longer counts). Code deliveries and what is erased are tested in
+ *                         account-deletion.test.js, which replaces the senders.
  *
  * The social path is the one worth guarding hardest: the naive fix is to skip
  * the check when there is no password, which makes the accounts that cannot
@@ -124,7 +126,7 @@ const hardDelete = (id) =>
                 noBody.status === 400, `got ${noBody.status}`);
 
             const wrong = await api('DELETE', '/client/me', { password: 'NotTheOne@1' });
-            ok('wrong password -> 401', wrong.status === 401, `got ${wrong.status}`);
+            ok('wrong password -> 400 (a 401 would read as signed out)', wrong.status === 400, `got ${wrong.status}`);
 
             // The failures must not have half-closed it.
             const still = await readRow(row.id);
@@ -142,8 +144,7 @@ const hardDelete = (id) =>
             const after = await readRow(row.id);
             ok('soft-deleted, not hard-deleted', after && after.deleted_at !== null, JSON.stringify(after));
             ok('is_active cleared', after && Number(after.is_active) === 0, JSON.stringify(after));
-            ok('email FREED — the address is stamped so it can be reused (§172)',
-                after && String(after.email).startsWith(`${email}.deleted.`), String(after?.email));
+            ok('email removed, so it can be used again (§172)', after && after.email === null, String(after?.email));
 
             // The session must be dead, not merely redirected away from.
             const afterMe = await api('GET', '/client/me');
@@ -195,13 +196,12 @@ const hardDelete = (id) =>
             const still = await readRow(row.id);
             ok('still open after the refusals', still && still.deleted_at === null, JSON.stringify(still));
 
-            const cased = await bearer('DELETE', '/client/me', { confirm_email: `  ${email.toUpperCase()}  ` });
-            ok('its own email, differently cased and padded -> 200',
-                cased.status === 200, `got ${cased.status} ${JSON.stringify(cased.body)}`);
-
+            const own = await bearer('DELETE', '/client/me', { confirm_email: email });
             const after = await readRow(row.id);
-            ok('soft-deleted and email freed', after && after.deleted_at !== null
-                && String(after.email).startsWith(`${email}.deleted.`), JSON.stringify(after));
+            ok('typing its own email is no proof -> 400, still open',
+                own.status === 400 && after && after.deleted_at === null, `got ${own.status}`);
+            const made = await bearer('POST', '/client/me/deletion', { code: '123456' });
+            ok('a made-up code -> 400', made.status === 400, `got ${made.status}`);
         }
     } finally {
         // ── Leave nothing behind ───────────────────────────────────────────

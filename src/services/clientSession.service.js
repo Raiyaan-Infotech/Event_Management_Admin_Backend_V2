@@ -124,6 +124,8 @@ const issueSession = async ({ client, req, trustDevice = false, transaction = nu
         trusted_until: trustDevice
             ? new Date(Date.now() + TRUST_DAYS * 24 * 60 * 60 * 1000)
             : null,
+        // Set by the mobile sign-ins when OTP_ACCEPT_ANY let a wrong code pass.
+        mobile_unproved: Boolean(client.unprovedSession),
     }, { transaction });
 
     return {
@@ -153,6 +155,7 @@ const rotateSession = async ({ jti, client, req }) => {
 
         const previous = await ClientSession.findOne({ where: { jti }, transaction: t });
 
+        client.unprovedSession = Boolean(previous?.mobile_unproved);
         const next = await issueSession({ client, req, transaction: t });
         /*
           Trust follows the device across a rotation. It is a property of the

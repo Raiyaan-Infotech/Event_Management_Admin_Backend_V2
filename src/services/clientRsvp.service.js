@@ -7,6 +7,7 @@ const {
 const { Op, fn, col, literal } = Sequelize;
 const ApiError = require('../utils/apiError');
 const { checkMobile, invalidMobileMessage } = require('../utils/phone');
+const { shownMobile, isUnverified, withoutUnverifiedMobile } = require('../utils/participantMobile');
 const notifications = require('./clientNotification.service');
 
 /**
@@ -83,7 +84,7 @@ const BUCKET = {
 
 const GUEST_ATTRS = [
     'id', 'event_id', 'name', 'first_name', 'last_name', 'title',
-    'email', 'dial_code', 'mobile', 'whatsapp', 'company', 'table_number',
+    'email', 'dial_code', 'mobile', 'unverified_mobile', 'whatsapp', 'company', 'table_number',
     'party_size', 'rsvp_status', 'response_type', 'invite_source',
     'invited_at', 'responded_at', 'notes', 'dietary_preference',
     'special_requirements', 'plus_one', 'plus_one_count', 'custom_answers',
@@ -108,7 +109,8 @@ const shape = (row) => {
             title: j.title,
             email: j.email,
             dial_code: j.dial_code,
-            mobile: j.mobile,
+            mobile: shownMobile(j),
+            mobile_unverified: isUnverified(j),
             whatsapp: j.whatsapp,
             company: j.company,
             table_number: j.table_number,
@@ -206,6 +208,7 @@ function buildWhere(clientId, query = {}) {
             { name: { [Op.like]: like } },
             { email: { [Op.like]: like } },
             { mobile: { [Op.like]: like } },
+            { unverified_mobile: { [Op.like]: like } },
         ];
     }
 
@@ -569,8 +572,9 @@ const logResponseChange = async (clientId, guest, before, data, opts = {}) => {
  * it: allowing both means a row can say "accepted" and "no" at once, and
  * nothing downstream could decide which is true.
  */
-const update = async (clientId, id, body = {}) => {
+const update = async (clientId, id, input = {}) => {
     const guest = await own(clientId, id);
+    const body = withoutUnverifiedMobile(guest, input);
     const before = guest.response_type;
 
     /*

@@ -1,7 +1,8 @@
 /**
  * Reply via Email to a contact form message (2026-12-23). Uses the project's own sender
  * (emailSender.sendDirect: Amazon SES when set in env, else a saved Email Configuration) and
- * keeps every reply in contact_message_replies.
+ * keeps every reply in contact_message_replies. One-way (2026-12-24): no Reply-To, and with
+ * Amazon SES only its no-reply sender, so a customer's answer reaches nobody.
  */
 const { EmailConfig, EmailTemplate, ContactReply, sequelize, Sequelize } = require('../models');
 const ApiError = require('../utils/apiError');
@@ -13,20 +14,22 @@ const logger = require('../utils/logger');
 
 const NOT_SET_UP = 'Email sending is not set up yet. Add an Email Configuration (or the Amazon SES settings) first.';
 const BODY_MAX = 200000;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const { escapeHtml } = require('../utils/escapeHtml');
 const fill = (tpl, values) => String(tpl || '').replace(/{{\s*(\w+)\s*}}/g, (all, key) => (key in values ? values[key] : ''));
 
-/** Addresses a reply can really be sent from. Empty = email is not set up. */
+const asSender = (id, email) => ({ id: String(id), email, no_reply: /^(no|do-?not)-?reply/i.test(email) });
+
+/**
+ * Addresses a reply can really be sent from. Empty = email is not set up. A saved Email
+ * Configuration is somebody's real mailbox, which would get the answers: only without SES.
+ */
 const senders = async (companyId) => {
+    if (sesMailer.isConfigured()) return [asSender('ses', sesMailer.fromEmail())];
     const configs = await EmailConfig.findAll({
         where: { company_id: companyId, is_active: 1 }, attributes: ['id', 'from_email', 'is_default'], order: [['is_default', 'DESC'], ['id', 'ASC']],
     });
-    return [
-        ...(sesMailer.isConfigured() ? [{ id: 'ses', email: sesMailer.fromEmail() }] : []),
-        ...configs.filter((c) => c.from_email).map((c) => ({ id: String(c.id), email: c.from_email })),
-    ];
+    return configs.filter((c) => c.from_email).map((c) => asSender(c.id, c.from_email));
 };
 
 /** What the Reply via Email popup needs: To, From choices, templates already filled for this person. */
@@ -52,13 +55,22 @@ const options = async (companyId, id) => {
     };
 };
 
-/** The address shown on the company's own website: customers' answers go there, not to no-reply@. */
-const replyAddress = async (companyId) => {
-    const [row] = await sequelize.query(
-        'SELECT email FROM company_website_contact_settings WHERE company_id = :companyId ORDER BY id ASC LIMIT 1',
+/** The contact page of the company's own website; null when the site has no address of its own. */
+const contactPage = async (companyId) => {
+    const [site] = await sequelize.query(
+        "SELECT slug, custom_domain FROM company_websites WHERE company_id = :companyId AND status = 'published' AND is_active = 1 ORDER BY id ASC LIMIT 1",
         { replacements: { companyId }, type: Sequelize.QueryTypes.SELECT },
     );
-    return EMAIL_RE.test(row?.email || '') ? row.email : undefined;
+    const root = String(process.env.PUBLIC_SITE_ROOT_DOMAINS || '').split(',').map((d) => d.trim()).find((d) => d.includes('.'));
+    const host = site?.custom_domain || (site?.slug && root ? `${site.slug}.${root}` : '');
+    return /^[a-z0-9.-]+$/i.test(host) ? `https://${host}/contact` : null;
+};
+
+/** Last line of every reply: it is one-way (Jamal, 2026-12-24). */
+const oneWayLine = async (companyId) => {
+    const url = await contactPage(companyId);
+    const form = url ? `<a href="${url}">contact form</a>` : 'contact form';
+    return `<p style="margin-top:24px;font-size:13px;color:#6b7280">This mailbox is not monitored, so please do not reply to this email. To contact us again, use the ${form} on our website.</p>`;
 };
 
 const send = async (companyId, id, body, files, userId) => {
@@ -83,10 +95,10 @@ const send = async (companyId, id, body, files, userId) => {
         result = await emailSender.sendDirect({
             to: contact.email,
             subject,
-            body: html,
+            body: html + await oneWayLine(companyId),
             companyId,
             configId: sender.id === 'ses' ? undefined : Number(sender.id),
-            replyTo: await replyAddress(companyId),
+            noReplyTo: true,
             attachments: files.map((f) => ({ filename: f.originalname, content: f.buffer, contentType: f.mimetype })),
         });
     } catch (err) {
@@ -96,6 +108,7 @@ const send = async (companyId, id, body, files, userId) => {
         throw new ApiError('The email could not be sent, so nothing was sent to this person. Please check the email settings and try again.', 502);
     }
     await reply.update({ status: 'sent', provider_message_id: result.messageId || null });
+    if (!contact.opened_at) await contacts.markOpened(contact.id);
     await contacts.addEvent(contact.id, 'reply_sent', { reply_id: reply.id, subject, to: contact.email }, userId);
     if (String(body.set_awaiting) === 'true' && contact.status !== 'awaiting_reply') {
         await contacts.setStatus(companyId, contact.id, { status: 'awaiting_reply' }, userId);

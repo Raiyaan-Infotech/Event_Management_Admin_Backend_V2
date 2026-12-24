@@ -28,8 +28,10 @@ const TEMPLATE = {
     slug: 'contact_enquiry_response',
     subject: 'Re: {{subject}}',
     body: '<p>Hi {{first_name}},</p><p>Thank you for contacting EventInvit. We would be happy to assist with your enquiry. '
-        + 'Please share your preferred plan and guest count so we can recommend suitable options.</p><p>Regards,<br>EventInvit Support</p>',
+        + 'You can compare our plans on our website at any time.</p><p>Regards,<br>EventInvit Support</p>',
 };
+/** The first text asked for an answer; replies are one-way since 2026-12-24. */
+const FIRST_BODY = TEMPLATE.body.replace('You can compare our plans on our website at any time.', 'Please share your preferred plan and guest count so we can recommend suitable options.');
 
 /** Another PM2 copy may do the same step at the same moment. */
 const alter = async (sequelize, sql) => {
@@ -65,7 +67,11 @@ const ensureContactMessages = async () => {
         'SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (:names)',
         { replacements: { names: NEW_TABLES } },
     );
-    if (tables.length === NEW_TABLES.length) return false;
+    if (tables.length === NEW_TABLES.length) {
+        // Only while it is still word for word ours: a template staff edited is theirs.
+        await sequelize.query('UPDATE email_templates SET body = :body WHERE slug LIKE :slug AND BINARY body = :first', { replacements: { body: TEMPLATE.body, slug: `${TEMPLATE.slug}%`, first: FIRST_BODY } });
+        return false;
+    }
 
     const statements = fs.readFileSync(SQL_FILE, 'utf8').replace(/^--.*$/gm, '').split(/;\s*(?:\r?\n|$)/).filter((s) => s.trim());
     for (const sql of statements) await sequelize.query(sql);

@@ -48,6 +48,8 @@ const refused = async (fn) => {
     const stranger = 999999999;
     const originalSettings = event.family_settings;
     const made = [];
+    // Where the host's own photo upload puts it: any other address is refused (2026-12-24).
+    const photo = `/uploads/guests/${host}/a.jpg`;
 
     try {
         console.log(`Event #${event.id} · host #${host} · participant #${guest}`);
@@ -56,7 +58,7 @@ const refused = async (fn) => {
         const a = await family.create(host, event.id, {
             title: 'Mr.', first_name: 'Rajesh', last_name: 'Kumar', side: 'groom', relationship: 'Father',
             mobile: '98765 43210', dial_code: '+91', email: 'rajesh@example.com', notes: 'Private note',
-            date_of_birth: '1960-01-02', photo: '/uploads/test/a.jpg',
+            date_of_birth: '1960-01-02', photo,
         });
         made.push(a.id);
         const b = await family.create(host, event.id, { first_name: 'Sunita', side: 'groom', relationship: 'Mother' });
@@ -101,7 +103,7 @@ const refused = async (fn) => {
         ok('a participant is never sent mobile / email / notes / date of birth',
             !('mobile' in seen) && !('email' in seen) && !('notes' in seen) && !('date_of_birth' in seen));
         ok('a participant sees photo and relation while the host leaves them on',
-            seen.photo === '/uploads/test/a.jpg' && seen.relationship === 'Father');
+            seen.photo === photo && seen.relationship === 'Father');
         ok('the list says whether the Family menu is on for the event',
             Object.prototype.hasOwnProperty.call(hostList, 'show_in_app')
             && Object.prototype.hasOwnProperty.call(hostList, 'menu_id'));
@@ -112,7 +114,7 @@ const refused = async (fn) => {
         const trimmed = (await family.list(guest, event.id)).items.find((m) => m.id === a.id);
         ok('a participant gets no photo once the host switches it off', trimmed.photo === null);
         ok('a participant gets no relation once the host switches it off', trimmed.relationship === null);
-        ok('the host still sees everything', (await family.list(host, event.id)).items.find((m) => m.id === a.id).photo === '/uploads/test/a.jpg');
+        ok('the host still sees everything', (await family.list(host, event.id)).items.find((m) => m.id === a.id).photo === photo);
         ok('a participant cannot open a profile the host turned off', !!(await refused(() => family.getOne(guest, a.id))));
         ok('the host can still open it', (await family.getOne(host, a.id)).full_name === 'Rajesh Kumar');
         await family.updateSettings(host, event.id, { profile_screen: true, profile_photo: true, relationship: true });

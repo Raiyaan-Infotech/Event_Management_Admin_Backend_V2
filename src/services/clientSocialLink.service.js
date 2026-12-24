@@ -3,6 +3,7 @@ const {
 } = require('../models');
 const ApiError = require('../utils/apiError');
 const mediaService = require('./media.service');
+const { assertEventFile, dropEventFiles } = require('./eventFile.service');
 const { TtlCache } = require('../utils/ttlCache');
 
 let sharp = null;
@@ -93,10 +94,6 @@ const has = (body, f) => Object.prototype.hasOwnProperty.call(body, f);
 const bool = (v) => v === true || v === 1 || v === '1' || v === 'true';
 /** The four rows every event has (cleared, never deleted). Other platform keys are normal links. */
 const isPreset = (row) => PRESET_KEYS.has(row.platform_key);
-
-const dropFile = (url, companyId) => (url
-    ? mediaService.deleteByUrl(url, companyId || 1).catch(() => null)
-    : Promise.resolve());
 
 /** The event, proven to belong to this client (writes). */
 const resolveEvent = async (clientId, rawId) => {
@@ -256,9 +253,10 @@ const checkUrl = (raw) => {
     return url;
 };
 
-const checkIcon = (raw) => {
+const checkIcon = async (raw, event, current = null) => {
     const url = clean(raw, 500);
     if (url && !MEDIA_URL.test(url)) throw ApiError.badRequest('Invalid icon.');
+    await assertEventFile(url, event, { current, message: 'Please upload the icon again.' });
     return url;
 };
 
@@ -309,7 +307,7 @@ const create = async (clientId, eventId, body = {}) => {
         title,
         url,
         description: clean(body.description, 300),
-        icon_url: keyed ? null : checkIcon(body.icon_url),
+        icon_url: keyed ? null : await checkIcon(body.icon_url, event),
         sort_order: Number.isFinite(Number(last)) ? Number(last) + 1 : 0,
         open_external: has(body, 'open_external') ? bool(body.open_external) : true,
         show_in_app: has(body, 'show_in_app') ? bool(body.show_in_app) : true,
@@ -353,14 +351,14 @@ const update = async (clientId, linkId, body = {}) => {
     if (has(body, 'description')) row.description = clean(body.description, 300);
     let oldIcon = null;
     if (!preset && has(body, 'icon_url')) {
-        const next = checkIcon(body.icon_url);
+        const next = await checkIcon(body.icon_url, { ...row.toJSON(), id: row.event_id }, row.icon_url);
         if (row.icon_url && row.icon_url !== next) oldIcon = row.icon_url;
         row.icon_url = next;
     }
     if (has(body, 'open_external')) row.open_external = bool(body.open_external);
     if (has(body, 'show_in_app')) row.show_in_app = bool(body.show_in_app);
     await row.save();
-    if (oldIcon) await dropFile(oldIcon, row.company_id);
+    if (oldIcon) await dropEventFiles(oldIcon, { eventId: row.event_id, companyId: row.company_id });
     if (hasPosition(body)) {
         await place(row.event_id, row.id, body.position);
         await row.reload();
@@ -376,9 +374,9 @@ const remove = async (clientId, linkId) => {
         await row.update({ url: null, description: null, title: name, open_external: true, show_in_app: true });
         return { removed: false, cleared: true, link: await presentOne(row) };
     }
-    const { icon_url: icon, company_id: companyId } = row;
+    const { icon_url: icon, company_id: companyId, event_id: eventId } = row;
     await row.destroy();
-    if (icon) await dropFile(icon, companyId);
+    await dropEventFiles(icon, { eventId, companyId });
     return { removed: true, cleared: false };
 };
 
@@ -434,9 +432,7 @@ const purgeEvent = async (eventId) => {
         attributes: ['icon_url', 'company_id'],
         raw: true,
     });
-    for (let i = 0; i < rows.length; i += 5) {
-        await Promise.all(rows.slice(i, i + 5).map((r) => dropFile(r.icon_url, r.company_id)));
-    }
+    await dropEventFiles(rows.map((r) => r.icon_url), { eventId, companyId: rows[0]?.company_id, eventDeleted: true });
     await EventSocialLink.destroy({ where: { event_id: eventId } });
 };
 

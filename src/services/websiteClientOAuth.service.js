@@ -22,20 +22,25 @@
  * minted it, and we mint whatever the start request asks for.
  */
 const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
-const { sequelize, Sequelize, WebsiteClient, Vendor } = require('../models');
+const {
+    sequelize, Sequelize, WebsiteClient, Vendor,
+    ClientSession, ClientTwoFactor, ClientBackupCode, ClientDeviceToken,
+    ClientMobileCode, ClientEmailLoginCode,
+} = require('../models');
 const { QueryTypes } = Sequelize;
 const ApiError = require('../utils/apiError');
 const logger = require('../utils/logger');
+const { acceptAnyCode } = require('../utils/env');
+const { fullNumber } = require('../utils/phone');
+const { toWhatsAppNumber } = require('./msg91Whatsapp.service');
 
 const DEFAULT_VENDOR_ID = Number(process.env.WEBSITE_CLIENT_DEFAULT_VENDOR_ID || 1);
 
 /** State is only in flight for the length of a consent screen. */
 const STATE_TTL_SECONDS = 600;
 
-const digitsOnly = (value) => String(value ?? '').replace(/\D/g, '');
 const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
 
 // ── Provider definitions ─────────────────────────────────────────────────────
@@ -326,6 +331,49 @@ const exchangeCodeForProfile = async (rawProviderName, code) => {
 // ── Step 3: find or create the client ────────────────────────────────────────
 
 /**
+ * Joins a provider's identity to an existing account with the same email.
+ *
+ * ── AN ADDRESS NOBODY PROVED (2026-12-24) ───────────────────────────────────
+ * Anyone can sign up with somebody else's email. The provider has now proved who owns the
+ * address, so whoever made the account must not keep a way in: every session ends, and the
+ * password, the mobile (it signs in too), a half-done two-step setup and the push devices go, in
+ * the same transaction. Events, bookings and guests stay. The owner of the address adds a mobile
+ * in the phone step, and a password in Settings if they want one.
+ *
+ * `samePerson`: the right two-step code was just given, so this IS the person who made the
+ * account; it is joined as it is. An account with a proved email always is.
+ */
+const linkAccount = (clientId, { email, provider_id, avatar_url }, { samePerson = false } = {}) =>
+    sequelize.transaction(async (transaction) => {
+        const client = await WebsiteClient.findOne({
+            where: { id: clientId, email }, transaction, lock: transaction.LOCK.UPDATE,
+        });
+        if (!client) throw ApiError.badRequest('This account has changed. Please sign in again.');
+
+        const patch = { provider_id, avatar_url: client.avatar_url || avatar_url || null, email_verified: 1 };
+        if (Number(client.email_verified) !== 1 && !samePerson) {
+            Object.assign(patch, {
+                password: null, mobile: null, mobile_verified: 0, mobile_proved: null, mobile_proved_at: null,
+                otp_hash: null, otp_sent_to: null, otp_expires_at: null, otp_attempts: 0,
+            });
+            const where = { website_client_id: client.id };
+            await ClientSession.update(
+                { revoked_at: new Date(), revoked_reason: 'email_proved' },
+                { where: { ...where, revoked_at: null }, transaction },
+            );
+            await ClientTwoFactor.destroy({ where, transaction });
+            await ClientBackupCode.destroy({ where, transaction });
+            await ClientMobileCode.destroy({ where, transaction });
+            await ClientEmailLoginCode.destroy({ where, transaction });
+            await ClientDeviceToken.update({ is_active: false }, { where, transaction });
+            logger.warn?.(`[oauth] website_client ${client.id}: unproved email now proved; old password, mobile and sessions removed`);
+        }
+        // `source` is not rewritten: it records how the row was first created, and the admin list
+        // filters on it. No hooks: there is no new password to hash.
+        await client.update(patch, { transaction, hooks: false });
+    });
+
+/**
  * Resolution order, and why:
  *
  *   1. (vendor, source, provider_id) — the account we already linked. Survives
@@ -368,20 +416,25 @@ const findOrCreateFromProfile = async ({ providerName, profile, vendorId, compan
     });
 
     let created = false;
+    let link = null; // still to be joined, after the two-step code
 
     // 2 — same verified email, different sign-in method.
     if (!client && profile.email && profile.email_verified) {
         client = await WebsiteClient.findOne({
             where: { vendor_id: resolvedVendorId, email: profile.email },
         });
-        if (client) {
-            // Link, but do NOT rewrite `source`: that column records how the
-            // row was first created, and the admin list filters on it.
-            await client.update({
+        if (client && client.is_active === 1) {
+            link = {
+                email: profile.email,
                 provider_id: String(profile.provider_id),
-                avatar_url: client.avatar_url || profile.avatar_url,
-                email_verified: 1,
-            });
+                avatar_url: profile.avatar_url,
+            };
+            // Two-step sign-in is on: nothing on the account changes until its code is given.
+            const waits = await require('./clientTwoFactor.service').isEnabledFor(client.id);
+            if (!waits) {
+                await linkAccount(client.id, link);
+                link = null;
+            }
         }
     }
 
@@ -417,7 +470,7 @@ const findOrCreateFromProfile = async ({ providerName, profile, vendorId, compan
             );
             logger.warn(
                 `Freed the email held by soft-deleted website_client ${clash.id} ` +
-                    `so ${profile.email} could sign up again`
+                    `so its owner could sign up again`
             );
         } else if (clash) {
             throw ApiError.badRequest(
@@ -456,7 +509,7 @@ const findOrCreateFromProfile = async ({ providerName, profile, vendorId, compan
     const safeClient = await WebsiteClient.findByPk(client.id);
     await safeClient.update({ last_login_at: new Date() });
 
-    return { client: safeClient, created };
+    return { client: safeClient, created, link };
 };
 
 
@@ -501,126 +554,64 @@ const loadClientFromMobileToken = async (token) => {
     return client;
 };
 
+/** The typed number, in the form the code table and the account keep it. */
+const linkNumber = (dialCode, mobile, client) => {
+    const num = require('./signupOtp.service').parseNumber({ dial_code: dialCode || client.dial_code, mobile });
+    if (num.mobile.length < 7) throw ApiError.badRequest('Please enter a valid mobile number.');
+    return num;
+};
+
 /**
- * Issues a code for `mobile` and stores only its hash.
- *
- * ⚠ THERE IS NO SMS PROVIDER IN THIS BACKEND. The code is generated, hashed and
- * checked for real — that half is not a stub — but nothing delivers it. Until a
- * provider is wired, the only way to read it is the server log, or
- * OTP_DEV_ECHO.
- *
- * OTP_DEV_ECHO=true returns the code in the API response so the flow can be
- * exercised end to end. That hands the code to anyone who can call the
- * endpoint, which defeats the entire point of an OTP — it must NEVER be set in
- * production. It is refused outright when NODE_ENV is production.
+ * Sends a code to `mobile`, through the same service as the sign-up form (2026-12-24; before, this
+ * step only wrote the code to the log). Throws when it cannot be sent, so the page can say so.
+ * No email copy: emailing the code would let anyone "verify" a number they do not
+ * own (Jamal, 2026-12-03 - mobile_verify_otp email copy removed).
  */
 const sendMobileOtp = async ({ token, dialCode, mobile }) => {
     const client = await loadClientFromMobileToken(token);
-
-    const digits = digitsOnly(mobile);
-    if (digits.length < 7 || digits.length > 15) {
-        throw ApiError.badRequest('Please enter a valid mobile number.');
-    }
+    const num = linkNumber(dialCode, mobile, client);
 
     // Same number, another account, same tenant: the signup form's own check (Jamal,
     // 2026-12-15). It also frees a number still held by a DELETED account; the old
     // findOne here skipped deleted rows, so saving hit uniq_website_client_mobile and
     // the popup showed a raw "Duplicate entry".
-    await require('./websiteClient.service').assertMobileFree(digits, client.vendor_id, client.id);
+    await require('./websiteClient.service').assertMobileFree(num.mobile, client.vendor_id, client.id);
 
-    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-    const otpHash = await bcrypt.hash(code, 10);
-
-    await client.update(
-        {
-            dial_code: String(dialCode || client.dial_code || '+91').trim(),
-            otp_hash: otpHash,
-            otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
-            otp_attempts: 0,
-        },
-        { hooks: false }
-    );
-
-    // The delivery seam. Replace this line with the SMS call and everything
-    // else in this flow keeps working unchanged.
-    // No email copy: emailing the code would let anyone "verify" a number they do not
-    // own (Jamal, 2026-12-03 - mobile_verify_otp email copy removed).
-    logger.info?.(`[OTP] website_client ${client.id} -> ${dialCode}${digits}: ${code} (NOT SENT — no SMS provider)`);
-
-    const echo =
-        process.env.OTP_DEV_ECHO === 'true' && process.env.NODE_ENV !== 'production';
-
-    return {
-        expires_in: OTP_TTL_SECONDS,
-        delivered: false,
-        ...(echo ? { dev_code: code } : {}),
-    };
+    return require('./signupOtp.service').issueCode(client.vendor_id, num, 'phone step', client.id);
 };
 
 /** Checks the code and, only then, writes the number onto the account. */
 const verifyMobileOtp = async ({ token, dialCode, mobile, otp }) => {
     const client = await loadClientFromMobileToken(token);
+    const num = linkNumber(dialCode, mobile, client);
 
-    const digits = digitsOnly(mobile);
-    const code = digitsOnly(otp);
-
-    if (!client.otp_hash || !client.otp_expires_at) {
-        throw ApiError.badRequest('Please request a code first.');
-    }
-    if (new Date(client.otp_expires_at).getTime() < Date.now()) {
-        throw ApiError.badRequest('That code has expired. Please request a new one.');
-    }
-    if (client.otp_attempts >= OTP_MAX_ATTEMPTS) {
-        throw ApiError.badRequest('Too many incorrect attempts. Please request a new code.');
-    }
-
-    // ⚠ OTP_ACCEPT_ANY makes the code decorative.
-    //
-    // Nothing delivers the real code — there is no SMS provider — so without
-    // this nobody can finish the flow on a deployed site. It lets any 6 digits
-    // through. Turn it OFF the moment delivery is wired.
-    //
-    // While it is on, this endpoint proves only that someone typed six
-    // characters. It does NOT prove they hold the number, which is exactly why
-    // the number is not marked verified below.
-    const acceptAny = process.env.OTP_ACCEPT_ANY === 'true';
-
-    // With the bypass on, ANY value passes — including a partial or empty one.
-    // The 6-digit rule is deliberately inside the real branch only, so the
-    // bypass is a single switch rather than a second set of rules to reason about.
-    const matches = acceptAny || (code.length === 6 && (await bcrypt.compare(code, client.otp_hash)));
-
-    if (!matches) {
-        // Counted BEFORE returning, or the cap is decorative.
-        await client.update({ otp_attempts: client.otp_attempts + 1 }, { hooks: false });
-        throw ApiError.badRequest('That code is not correct.');
-    }
-
-    if (acceptAny) {
-        logger.warn?.(
-            `[OTP] OTP_ACCEPT_ANY is on — accepted an unchecked code for website_client ${client.id}`
-        );
+    // Code, full number and account belong together: looked up by the number it was sent to, and
+    // checked together with the account that asked for it.
+    const { proved, use } = await require('./signupOtp.service')
+        .checkCode(client.vendor_id, num, otp, { acceptAny: acceptAnyCode(), account: client.id });
+    if (!proved) {
+        logger.warn?.(`[OTP] OTP_ACCEPT_ANY is on — accepted an unchecked code for website_client ${client.id}`);
     }
 
     // Checked again: another account may have taken the number since the code was sent.
-    await require('./websiteClient.service').assertMobileFree(digits, client.vendor_id, client.id);
+    await require('./websiteClient.service').assertMobileFree(num.mobile, client.vendor_id, client.id);
 
+    // Proved (organizer access) only when the code went to exactly the number being stored.
+    const full = fullNumber(num.dialCode, num.mobile);
+    const sentToFull = full && toWhatsAppNumber(num.dialCode, num.mobile) === full.replace(/\D/g, '');
     await client.update(
         {
-            dial_code: String(dialCode || client.dial_code || '+91').trim(),
-            mobile: digits,
-            // Only a real code proves the person holds this number. With the
-            // bypass on the number is stored but NOT marked verified — a `1`
-            // written here would outlive the flag and quietly mislead whatever
-            // later trusts it (SMS sends, account recovery, support).
-            mobile_verified: acceptAny ? 0 : 1,
-            // Cleared so a used code can never be replayed.
-            otp_hash: null,
-            otp_expires_at: null,
-            otp_attempts: 0,
+            dial_code: num.dialCode,
+            mobile: num.mobile,
+            // Only the right code proves the person holds this number. Let in by the testing
+            // switch, the number is stored but NOT marked verified: a `1` written here would
+            // outlive the switch and mislead whatever later trusts it.
+            mobile_verified: proved ? 1 : 0,
+            ...(proved && sentToFull ? require('./mobileProof.service').provedPatch(full) : {}),
         },
         { hooks: false }
     );
+    await use();
 
     return WebsiteClient.findByPk(client.id);
 };
@@ -646,4 +637,5 @@ module.exports = {
     buildAuthorizeUrl,
     exchangeCodeForProfile,
     findOrCreateFromProfile,
+    linkAccount,
 };

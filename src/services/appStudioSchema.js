@@ -13,9 +13,13 @@ const {
  * { schemaVersion: 1, themeId, themeName, themeVersion, category, minAppVersion,
  *   theme: { primaryColor: '#813D4E', fontFamily: 'Inter', headingFontFamily: 'Inter',
  *            headingFontId, bodyFontId, iconSetId, paletteId },
- *   screens: [{ id, name, background: '#FFF9F5',
+ *   screens: [{ id, name, background: '#FFF9F5', day, paletteId,
  *     widgets: [{ id, type, parentId, visible, dataSource, visibility: { stage },
  *                 action: { type, target }, properties: { ...style and words } }] }] }
+ *
+ * A Multi Day design (2026-12-24) has one screen per design day: `day` 1..7, all seven, Day 1 the
+ * first screen. An app that does not know `day` draws the first screen, so Day 1. `paletteId`
+ * gives a screen its own colours in place of the theme's.
  *
  * Widgets are a flat list; `parentId` puts one inside a layout piece. A colour is #RRGGBB
  * (the same in light and dark) or, with a palette chosen, one of its role names ("primary"). Which components and
@@ -37,6 +41,8 @@ const MAX_SCREENS = 40;
 const MAX_WIDGETS = 250;
 const MAX_DEPTH = 12;
 const MAX_ERRORS = 50;
+/** Design days of a Multi Day theme (homeScreenTemplate.service.js MAX_DAYS). */
+const DESIGN_DAYS = 7;
 
 const ROLES = new Set(COLOR_ROLES);
 const BUILTIN_ICON_NAMES = new Set(BUILTIN_ICONS);
@@ -54,7 +60,7 @@ const blank = (v) => v === undefined || v === null || v === '';
 /** What each level may hold. The last ones of a line are in a published design: known, not read. */
 const DESIGN_KEYS = new Set(['schemaVersion', 'themeId', 'themeName', 'themeVersion', 'category', 'minAppVersion', 'theme', 'screens', 'name', 'sourceHash']);
 const THEME_KEYS = new Set(['primaryColor', 'fontFamily', 'headingFontFamily', 'headingFontId', 'bodyFontId', 'iconSetId', 'paletteId', 'fonts', 'icons', 'palette']);
-const SCREEN_KEYS = new Set(['id', 'name', 'background', 'widgets', 'colors']);
+const SCREEN_KEYS = new Set(['id', 'name', 'background', 'day', 'paletteId', 'widgets', 'colors', 'palette']);
 const WIDGET_KEYS = new Set(['id', 'type', 'parentId', 'visible', 'dataSource', 'visibility', 'action', 'properties', 'colors']);
 const names = (keys) => `${keys.slice(0, 6).map((k) => show(k)).join(', ')}${keys.length > 6 ? ` and ${keys.length - 6} more` : ''}`;
 
@@ -63,12 +69,17 @@ const MAX_LABEL = 24;
 const baseSlug = (slug) => String(slug).replace(/-\d+$/, '');
 const isMenu = (slug) => has(MENUS, slug) || has(MENUS, baseSlug(slug));
 
+/** Has this design a screen per day? */
+const isDayDesign = (design) => (design?.screens || []).some((s) => s.day);
+
 /** Stops the check: nothing after this point can be read. */
 class Stop extends Error {}
 
 const checker = (ctx) => {
     const errors = [];
     const warnings = new Set();
+    // The colours of the screen being checked: its own palette, else the theme's.
+    let { palette } = ctx;
     const fail = (msg) => {
         errors.push(msg);
         if (errors.length >= MAX_ERRORS) throw new Stop();
@@ -90,7 +101,7 @@ const checker = (ctx) => {
         const s = String(raw);
         if (HEX.test(s)) return s.toUpperCase();
         if (ROLES.has(s)) {
-            if (ctx.palette) return s;
+            if (palette) return s;
             fail(`${where}: uses the palette colour "${s}", but this theme has no colour palette. Choose one in Theme settings.`);
             return undefined;
         }
@@ -322,7 +333,20 @@ const checker = (ctx) => {
         const cleanScreens = screens.map((s) => {
             const name = String(s.name ?? '').trim().slice(0, 120);
             if (!name) fail(`Screen ${s.id}: give the screen a name.`);
-            const background = color(s.background ?? (meta.imported && ctx.palette ? 'background' : '#FFFFFF'), `Screen ${name} → background`);
+            const own = {};
+            if (!blank(s.day)) {
+                own.day = Number(s.day);
+                if (!Number.isInteger(own.day) || own.day < 1 || own.day > DESIGN_DAYS) fail(`Screen ${name}: day must be 1 to ${DESIGN_DAYS}.`);
+            }
+            palette = ctx.palette;
+            if (!blank(s.paletteId)) {
+                const chosen = ctx.palettes.get(Number(s.paletteId));
+                if (chosen) {
+                    palette = chosen;
+                    own.paletteId = chosen.id;
+                } else fail(`Screen ${name}: the colour palette #${String(s.paletteId).slice(0, 20)} is not in the App Studio library.`);
+            }
+            const background = color(s.background ?? (meta.imported && palette ? 'background' : '#FFFFFF'), `Screen ${name} → background`);
             if (meta.imported) {
                 if (!Array.isArray(s.widgets)) fail(`Screen ${name || s.id}: it has no "widgets" list with its components.`);
                 unread(s, SCREEN_KEYS, `Screen ${name || s.id}`);
@@ -335,8 +359,15 @@ const checker = (ctx) => {
             // With a broken component missing, its children would be reported as well: skip.
             if (errors.length === before) nesting(widgets, name);
             if (widgets.filter((w) => w.type === 'top_buttons').length > 1) fail(`Screen ${name}: only one set of floating buttons fits on a screen.`);
-            return { id: s.id, name, background, widgets };
+            return { id: s.id, name, ...own, background, widgets };
         });
+        const days = cleanScreens.map((s) => s.day).filter((d) => d !== undefined);
+        if (days.length) {
+            const absent = Array.from({ length: DESIGN_DAYS }, (_, i) => i + 1).filter((d) => !days.includes(d));
+            if (absent.length) fail(`A Multi Day design needs a screen for each of the ${DESIGN_DAYS} days. Missing: Day ${absent.join(', ')}.`);
+            if (new Set(days).size !== days.length) fail('Two screens are for the same day.');
+            if (cleanScreens[0].day !== 1) fail('The first screen of a Multi Day design must be Day 1.');
+        }
 
         return {
             schemaVersion: SCHEMA_VERSION,
@@ -359,10 +390,10 @@ const checker = (ctx) => {
  * never filled, it keeps the look it had. Only with a palette; without one the codes stay.
  */
 const withRoleColors = (design, ctx) => {
-    if (!design || !ctx.palette) return design;
+    if (!design || (!ctx.palette && !design.screens.some((s) => s.paletteId))) return design;
     return {
         ...design,
-        screens: design.screens.map((s) => ({
+        screens: design.screens.map((s) => (!ctx.palette && !s.paletteId ? s : {
             ...s,
             widgets: s.widgets.map((w) => {
                 const missing = ctx.components.get(w.type).properties.filter((p) => p.kind === 'color' && p.role && w.properties[p.key] === undefined);
@@ -420,8 +451,9 @@ const buildSnapshot = (design, ctx) => {
     const icons = new Set();
     let minAppVersion = design.minAppVersion;
     const { palette, fonts, iconSet } = ctx;
-    const real = (mode, values) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, ROLES.has(v) ? palette[mode][v] : v]));
-    const modes = (values) => ({ light: real('light', values), ...(palette?.dark ? { dark: real('dark', values) } : {}) });
+    const real = (own, mode, values) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, ROLES.has(v) ? own[mode][v] : v]));
+    const modes = (own, values) => ({ light: real(own, 'light', values), ...(own?.dark ? { dark: real(own, 'dark', values) } : {}) });
+    const paletteBlock = (p) => ({ id: p.id, name: p.name, version: p.version, light: p.light, dark: p.dark || null });
     const fontBlock = (font, family) => (font ? {
         id: font.id,
         family: font.name,
@@ -429,9 +461,10 @@ const buildSnapshot = (design, ctx) => {
         files: Object.fromEntries(Object.entries(font.files).map(([weight, f]) => [weight, { url: f.url, version: f.version }])),
     } : { id: null, family }); // a basic font, already on the phone
 
-    const screens = design.screens.map((s) => ({
+    const drawScreen = (s, own) => ({
         ...s,
-        colors: modes({ background: s.background }),
+        ...(s.paletteId ? { palette: paletteBlock(own) } : {}),
+        colors: modes(own, { background: s.background }),
         widgets: s.widgets.map((w) => {
             const def = ctx.components.get(w.type);
             if (def.status !== 'ready') planned.set(def.label, s.name);
@@ -460,9 +493,10 @@ const buildSnapshot = (design, ctx) => {
                 }
                 if (p.kind === 'color') used[p.key] = v;
             }
-            return { ...w, properties: props, colors: modes(used) };
+            return { ...w, properties: props, colors: modes(own, used) };
         }),
-    }));
+    });
+    const screens = design.screens.map((s) => drawScreen(s, s.paletteId ? ctx.palettes.get(s.paletteId) : palette));
     if (planned.size) {
         const list = [...planned].map(([label, screen]) => `"${label}" (screen ${screen})`).join(', ');
         throw ApiError.badRequest(`Cannot publish yet: the app cannot draw ${list}. Remove ${planned.size > 1 ? 'them' : 'it'}, or mark ${planned.size > 1 ? 'them' : 'it'} Ready in App Studio → Components once the app supports ${planned.size > 1 ? 'them' : 'it'}.`);
@@ -483,10 +517,10 @@ const buildSnapshot = (design, ctx) => {
             icons: iconSet
                 ? { source: 'custom', id: iconSet.id, name: iconSet.name, version: iconSet.version, url: iconSet.font_url, glyphs: Object.fromEntries(used.map((n) => [n, iconSet.glyphs[n]])) }
                 : { source: 'builtin', name: BUILTIN_ICON_SET, names: used },
-            palette: palette ? { id: palette.id, name: palette.name, version: palette.version, light: palette.light, dark: palette.dark || null } : null,
+            palette: palette ? paletteBlock(palette) : null,
         },
         screens,
     };
 };
 
-module.exports = { SCHEMA_VERSION, checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot };
+module.exports = { SCHEMA_VERSION, DESIGN_DAYS, isDayDesign, checkSchema, withRoleColors, designProblem, cleanSchema, buildSnapshot };

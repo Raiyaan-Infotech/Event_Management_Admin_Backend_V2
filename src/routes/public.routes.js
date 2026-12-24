@@ -9,7 +9,7 @@ const {
     getPublicSiteBundle,
 } = require('../controllers/companyPublicSite.controller');
 const websiteClientController = require('../controllers/websiteClient.controller');
-const { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter } = require('../middleware/rateLimit');
+const { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter, joinEmailCodeLimiter, deletionCodeLimiter } = require('../middleware/rateLimit');
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 
 // ── Company website builder: host-addressed public read model ───────────────
@@ -25,6 +25,11 @@ router.get('/site/resolve', resolvePublicSite);
 router.get('/site/bundle', getPublicSiteBundle);
 // The website's contact form. The company comes from the page's own address (Origin header).
 router.post('/contact', contactLimiter, require('../controllers/contactMessage.controller').publicSubmit);
+
+// Delete an account without the app or a login (Google Play asks for this page).
+const accountController = require('../controllers/clientPortal.controller');
+router.post('/account-deletion/code', authLimiter, deletionCodeLimiter, accountController.publicDeletionCode);
+router.post('/account-deletion/confirm', codeLimiter, accountController.publicDeletionConfirm);
 
 router.post('/vendors/:slug/register-client', registerPublicVendorClient);
 router.post('/vendors/:slug/login-client', loginPublicVendorClient);
@@ -98,5 +103,11 @@ router.post('/website-clients/mobile/verify', codeLimiter, websiteClientControll
 router.post('/events/qr/resolve', guestRegistrationController.resolve);
 router.post('/events/join/otp/request', authLimiter, guestRegistrationController.requestOtp);
 router.post('/events/join/otp/verify', codeLimiter, guestRegistrationController.verifyOtp);
+// Public events (2026-12-24): the code goes to the email, and `confirm` makes the account and the
+// participant together. The two above stay for installed app versions and for private events.
+router.post('/events/join/email/request', authLimiter, joinEmailCodeLimiter, guestRegistrationController.requestEmailCode);
+router.post('/events/join/email/verify', codeLimiter, guestRegistrationController.verifyEmailCode);
+// No limiter: the ticket is 256 random bits, given only for a right code.
+router.post('/events/join/email/confirm', guestRegistrationController.confirmEmailJoin);
 
 module.exports = router;

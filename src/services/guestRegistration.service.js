@@ -20,8 +20,10 @@ const eventQr = require('../utils/eventQr');
 const relationshipOptions = require('./guestRelationshipOption.service');
 const foodOptions = require('./guestFoodPreferenceOption.service');
 const { OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS } = require('./websiteClientOAuth.service');
-const msg91 = require('./msg91Whatsapp.service');
-const msg91Sms = require('./msg91Sms.service');
+const mobileCode = require('./mobileCode.service');
+const { acceptAnyCode } = require('../utils/env');
+const mobileProof = require('./mobileProof.service');
+const { sendTarget } = require('../utils/phone');
 // One definition of past/live/upcoming for the whole codebase. Imported rather
 // than re-implemented: two copies of this rule drift, and the guest's card and
 // the host's would then disagree about the same event on the same day.
@@ -345,77 +347,30 @@ const requestOtp = async ({ token, mobile, dial_code, name } = {}) => {
     await client.update(
         {
             otp_hash: otpHash,
+            ...mobileProof.sentPatch(mobileProof.fullOf(client), otpHash),
             otp_expires_at: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
             otp_attempts: 0,
         },
         { hooks: false },
     );
 
-    // Delivery. The hash is already stored above, so a send that fails costs a
-    // retry rather than an unverifiable code — see msg91Whatsapp.service.
-    //
-    // Both channels are tried when both are enabled — MSG91_SMS_OTP_ENABLED
-    // defaults to false, so this is a no-op (WhatsApp-only, today's behaviour)
-    // until it is explicitly turned on. SMS is what makes the code box
-    // autofill-able on Android (see msg91Sms.service.js's header); WhatsApp
-    // cannot be autofilled by the OS at all.
-    const [delivery, smsDelivery] = await Promise.all([
-        msg91.sendOtp({ dialCode: client.dial_code, mobile: digits, code, purpose: 'registration' }),
-        msg91Sms.sendOtp({ dialCode: client.dial_code, mobile: digits, code, purpose: 'registration' }),
-    ]);
-    delivery.delivered = delivery.delivered || smsDelivery.delivered;
+    // To the number on the account, not the typed one: see requestLoginOtp (websiteClient.service).
+    const delivery = await mobileCode.sendSignInCode({
+        ...sendTarget(mobileProof.fullOf(client)),
+        code,
+        purpose: 'registration',
+        forget: () => client.update({ otp_hash: null, otp_sent_to: null, otp_expires_at: null }, { hooks: false }),
+    });
 
-    if (!delivery.delivered) {
-        // Only when nothing was sent, and never in production: without this the
-        // code is unrecoverable on a machine with no MSG91 credentials.
-        logger.info?.(
-            `[OTP] registration code for website_client ${client.id} -> ${client.dial_code || ''}${digits}: ` +
-            `${code} (NOT SENT — ${delivery.reason})`,
-        );
-    }
-
-    /*
-      The code is returned to the caller when it could not be delivered for a
-      reason we chose — WhatsApp switched off with MSG91_OTP_ENABLED=false, or
-      no credentials on this machine — as well as when OTP_DEV_ECHO asks for it.
-
-      Without this, turning delivery off would lock every account out: the code
-      is generated, hashed, stored and still CHECKED, but nothing would ever
-      show it. Verification is not weakened; only the delivery channel changes.
-
-      NEVER in production, whatever the flags say — that guard is the reason
-      this is safe to leave on locally.
-    */
-    const echo =
-        process.env.NODE_ENV !== 'production'
-        && (process.env.OTP_DEV_ECHO === 'true'
-            || delivery.reason === 'disabled'
-            || delivery.reason === 'not_configured');
-
-    return {
-        expires_in: OTP_TTL_SECONDS,
-        delivered: delivery.delivered,
-        // Named so the app can tell "we could not send it" apart from a wrong
-        // code. Withheld in production: the reason describes our own
-        // configuration and is of no use to the person holding the phone.
-        ...(delivery.delivered || process.env.NODE_ENV === 'production'
-            ? {}
-            : { delivery_error: delivery.reason }),
-        account_created: created,
-        ...(echo ? { dev_code: code } : {}),
-    };
+    return { expires_in: OTP_TTL_SECONDS, ...delivery, account_created: created };
 };
 
 /**
  * Step 2b — check the code.
  *
- * ⚠ OTP_ACCEPT_ANY makes the code decorative: with it on, ANY value passes. It
- * is the agreed state until an SMS provider exists; turn it off the moment one
- * does and nothing else here changes.
- *
- * Unlike the login flow, this one DOES set `mobile_verified` — outside the
- * bypass, possession of the number was just proved, and this is the only place
- * a self-registered number is ever checked.
+ * ⚠ OTP_ACCEPT_ANY makes the code decorative: with it on, ANY value passes.
+ * Only the right code sets `mobile_verified`; let in by the switch, the number
+ * stays as it was (2026-12-24: it used to be marked verified either way).
  */
 const verifyOtp = async ({ mobile, otp } = {}) => {
     const client = await findClientByMobile(mobile);
@@ -433,9 +388,8 @@ const verifyOtp = async ({ mobile, otp } = {}) => {
         throw ApiError.badRequest('Too many incorrect attempts. Please request a new code.');
     }
 
-    const acceptAny = process.env.OTP_ACCEPT_ANY === 'true';
-    const matches =
-        acceptAny || (code.length === 6 && (await bcrypt.compare(code, client.otp_hash)));
+    const proves = await mobileProof.codeProves(client, code);
+    const matches = acceptAnyCode() || proves || (code.length === 6 && (await bcrypt.compare(code, client.otp_hash)));
 
     if (!matches) {
         // Counted BEFORE the throw, or the cap is decorative.
@@ -443,7 +397,7 @@ const verifyOtp = async ({ mobile, otp } = {}) => {
         throw ApiError.badRequest('That code is not correct.');
     }
 
-    if (acceptAny) {
+    if (acceptAnyCode() && !proves) {
         logger.warn?.(
             `[OTP] OTP_ACCEPT_ANY is on — accepted an unchecked registration code for website_client ${client.id}`,
         );
@@ -452,15 +406,20 @@ const verifyOtp = async ({ mobile, otp } = {}) => {
     await client.update(
         {
             otp_hash: null,
+            otp_sent_to: null,
             otp_expires_at: null,
             otp_attempts: 0,
-            mobile_verified: 1,
+            // Untouched under the bypass: a 1 written there would outlive the switch.
+            ...(proves ? { mobile_verified: 1 } : {}),
             last_login_at: new Date(),
         },
         { hooks: false },
     );
+    if (proves) await mobileProof.recordProof(client);
 
-    return WebsiteClient.findByPk(client.id);
+    const signedIn = await WebsiteClient.findByPk(client.id);
+    signedIn.unprovedSession = !proves; // kept on the session row, see mobileProof.service
+    return signedIn;
 };
 
 // ── PRIVATE EVENTS (Jamal, 2026-12-17) ─────────────────────────────────────
@@ -632,8 +591,15 @@ const RESPONSE_TO_STATUS = {
  * An answer already on the row is never replaced here — the same rule as
  * `submitMyRsvp`. Only the host can clear it (portal: RSVP -> reset), after
  * which the guest may answer again.
+ *
+ * ── JOINED BY EMAIL (2026-12-24, eventJoinEmail.service) ────────────────────
+ * `account` is null for a brand-new person: `opts.createClient(transaction)`
+ * makes the account in the same transaction as the participant row. An account
+ * without a mobile is matched by its id, and the number typed on the form goes
+ * to `unverified_mobile`, never to `mobile` (utils/participantMobile.js).
  */
-const join = async (client, payload = {}, opts = {}) => {
+const join = async (account, payload = {}, opts = {}) => {
+    let client = account || { id: null, name: payload.name, mobile: null };
     const givenEvent = opts.event || null;
     // `givenEvent`: the waiting list replaying a join (its QR may have been
     // reissued since, so it is stored by id, not by token).
@@ -648,11 +614,17 @@ const join = async (client, payload = {}, opts = {}) => {
     const clientDigits = digitsOnly(client.mobile);
     const candidates = [...new Set([clientDigits, clientDigits.slice(-10)])].filter(Boolean);
 
-    const existing = candidates.length
+    /** This person's row on the event: by their proven mobile, else by their account. */
+    const ownRow = async (transaction) => (candidates.length
         ? await EventParticipant.findOne({
-            where: { event_id: event.id, mobile: { [Op.in]: candidates } },
+            where: { event_id: event.id, mobile: { [Op.in]: candidates } }, transaction,
         })
-        : null;
+        : null) ?? (client.id
+        ? await EventParticipant.findOne({
+            where: { event_id: event.id, participant_client_id: client.id }, order: [['id', 'DESC']], transaction,
+        })
+        : null);
+    const existing = await ownRow();
     // Blocked by the organizer (2026-11-04): no way back in by scanning again.
     if (existing && existing.is_blocked) {
         throw ApiError.forbidden('You cannot join this event. Please contact the organizer.');
@@ -715,6 +687,12 @@ const join = async (client, payload = {}, opts = {}) => {
     if (take('photo')) {
         fields.photo = payload.photo ? String(payload.photo).slice(0, 500) : existing?.photo ?? null;
     }
+    // An account with no proven mobile: what they typed is for the organizer to read only.
+    const typedMobile = digitsOnly(payload.mobile);
+    if (!clientDigits && !existing?.mobile && typedMobile.length >= 7 && typedMobile.length <= 15) {
+        fields.unverified_mobile = typedMobile.length > 10 ? typedMobile.slice(-10) : typedMobile;
+        fields.dial_code = /^\+\d{1,4}$/.test(String(payload.dial_code || '')) ? payload.dial_code : '+91';
+    }
     if (take('message')) fields.notes = payload.message ? String(payload.message).slice(0, 500) : null;
     if (writeAnswer) {
         Object.assign(fields, {
@@ -742,6 +720,7 @@ const join = async (client, payload = {}, opts = {}) => {
         : await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id);
 
     let guest;
+    let sameTap = false;
     if (existing) {
         guest = await sequelize.transaction(async (transaction) => {
             if (invitedGuest) fields.guest_id = invitedGuest.id;
@@ -754,10 +733,21 @@ const join = async (client, payload = {}, opts = {}) => {
         // checked with the event row locked so two people scanning at once
         // cannot both take the last place.
         guest = await sequelize.transaction(async (transaction) => {
+            // Confirm tapped twice: the event row makes the second wait here, then it finds the first's row.
+            await Event.findByPk(event.id, { attributes: ['id'], transaction, lock: transaction.LOCK.UPDATE });
+            const twin = await ownRow(transaction);
+            if (twin) {
+                sameTap = true;
+                return twin;
+            }
             await participantService.assertParticipantCapacity(event.id, 1, {
                 transaction,
                 message: 'Sorry, this event is full and cannot take more participants. Please contact the host.',
             });
+            if (opts.createClient) {
+                client = await opts.createClient(transaction);
+                fields.participant_client_id = client.id;
+            }
             return EventParticipant.create({
                 ...fields,
                 event_id: event.id,
@@ -766,8 +756,9 @@ const join = async (client, payload = {}, opts = {}) => {
                 // The invited guest with this mobile; null for a direct joiner.
                 guest_id: invitedGuest?.id ?? null,
                 company_id: event.company_id ?? DEFAULT_COMPANY_ID,
-                dial_code: client.dial_code || '+91',
-                mobile: clientDigits.length > 10 ? clientDigits.slice(-10) : clientDigits,
+                dial_code: fields.dial_code || client.dial_code || '+91',
+                // NULL, not '': "no mobile" must never equal another row's "no mobile".
+                mobile: (clientDigits.length > 10 ? clientDigits.slice(-10) : clientDigits) || null,
                 invite_source: opts.source || 'qr',
                 invited_at: new Date(),
             }, { transaction });
@@ -804,7 +795,7 @@ const join = async (client, payload = {}, opts = {}) => {
             .catch((e) => logger.error?.('[guestRegistration.join] account update skipped:', e.message));
     }
 
-    if (writeAnswer && fields.response_type !== 'none') {
+    if (!sameTap && writeAnswer && fields.response_type !== 'none') {
         await recordGuestAnswer(guest, before, fields, client.id);
     }
 
@@ -812,7 +803,7 @@ const join = async (client, payload = {}, opts = {}) => {
     // FIRST join only. Scanning the QR of an event this account already joined
     // just reopens it; no push again (Jamal, 2026-10-28). A row the host added
     // and this account claims for the first time still counts as a first join.
-    if (!alreadyJoined) {
+    if (!alreadyJoined && !sameTap) {
         notificationTrigger.triggerWelcomeInvitation({
             event,
             guest,
@@ -826,7 +817,24 @@ const join = async (client, payload = {}, opts = {}) => {
     // In — no longer waiting (a no-op when they never were).
     await waitlist.dequeue(event.id, client.id);
 
-    return { event: publicEvent(event), guest, created: !existing };
+    return { event: publicEvent(event), guest, created: !existing && !sameTap };
+};
+
+/** Is there a place for this account (null = a new person)? Someone already on the event keeps theirs. */
+const assertRoomFor = async (event, client) => {
+    const status = await participantService.getParticipantStatus(event.id);
+    if (!status.full) return;
+    const d = digitsOnly(client?.mobile);
+    const already = client && await EventParticipant.count({
+        where: {
+            event_id: event.id,
+            [Op.or]: [
+                { participant_client_id: client.id },
+                ...(d.length >= 7 ? [{ mobile: { [Op.in]: [...new Set([d, d.slice(-10)])] } }] : []),
+            ],
+        },
+    });
+    if (!already) throw ApiError.badRequest('Sorry, this event is full and cannot take more participants. Please contact the host.');
 };
 
 /** Helper to match participant by participant_client_id OR mobile number */
@@ -1350,6 +1358,7 @@ module.exports = {
     requestOtp,
     verifyOtp,
     join,
+    assertRoomFor,
     myEvents,
     getMyRsvp,
     submitMyRsvp,

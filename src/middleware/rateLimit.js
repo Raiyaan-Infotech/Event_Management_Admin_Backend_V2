@@ -111,4 +111,52 @@ const emailCodeLimiter = rateLimit({
     handler: handler('Too many codes were sent to this email. Please try again in an hour, or sign in with your mobile number.'),
 });
 
-module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter };
+/** The same guard for the codes that join an event; its own counter, so it never uses up the login codes. */
+const joinEmailCodeLimiter = rateLimit({
+    store: new MySqlRateLimitStore('join-email-code'),
+    passOnStoreError: true,
+    windowMs: 60 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipFailedRequests: true,
+    keyGenerator: (req) => crypto.createHash('sha256').update(String(req.body?.email ?? '').trim().toLowerCase()).digest('hex'),
+    handler: handler('Too many codes were sent to this email. Please try again in an hour.'),
+});
+
+/**
+ * Codes to change or confirm a mobile (signed in), per NUMBER whoever asks, so nobody's phone can be
+ * flooded. The last ten digits, so other spellings of one number share the count.
+ */
+const mobileCodeLimiter = rateLimit({
+    store: new MySqlRateLimitStore('mobile-code'),
+    passOnStoreError: true,
+    windowMs: 60 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipFailedRequests: true,
+    keyGenerator: (req) => crypto.createHash('sha256').update(String(req.body?.mobile ?? '').replace(/\D/g, '').slice(-10)).digest('hex'),
+    handler: handler('Too many codes were sent to this number. Please try again in an hour.'),
+});
+
+/**
+ * Codes that confirm deleting an account: per account when signed in, else per number or address
+ * asked for. Every request counts, also for somebody without an account, so the limit tells nothing.
+ */
+const deletionCodeLimiter = rateLimit({
+    store: new MySqlRateLimitStore('deletion-code'),
+    passOnStoreError: true,
+    windowMs: 60 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+        const mobile = String(req.body?.mobile ?? '').replace(/\D/g, '').slice(-10);
+        const who = req.websiteClient ? `c:${req.websiteClient.id}` : mobile || String(req.body?.email ?? '').trim().toLowerCase();
+        return crypto.createHash('sha256').update(who).digest('hex');
+    },
+    handler: handler('Too many codes were requested. Please try again in an hour.'),
+});
+
+module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter, joinEmailCodeLimiter, mobileCodeLimiter, deletionCodeLimiter };
