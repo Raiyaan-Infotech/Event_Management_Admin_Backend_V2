@@ -234,7 +234,7 @@ const confirm = async (data = {}) => {
     if (!client) {
         await assertEmailFree(email, VENDOR_ID); // a removed account gives its address back, as at signup
         try {
-            joined = await registration.join(null, form, { event, createClient });
+            joined = await registration.join(null, form, { event, createClient, provenEmail: email });
         } catch (err) {
             // Two Confirms at once: the other one made the account. Join as it.
             if (err.name !== 'SequelizeUniqueConstraintError') throw err;
@@ -243,7 +243,7 @@ const confirm = async (data = {}) => {
         }
     }
     if (client) {
-        joined = await registration.join(client, form, { event });
+        joined = await registration.join(client, form, { event, provenEmail: email });
         await WebsiteClient.update(
             { email_verified: 1, last_login_at: new Date() },
             { where: { id: client.id }, hooks: false },

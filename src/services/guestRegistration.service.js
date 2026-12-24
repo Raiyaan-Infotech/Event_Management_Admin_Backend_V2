@@ -715,9 +715,13 @@ const join = async (account, payload = {}, opts = {}) => {
     //  - DIRECT: anyone else who scans the event QR (on the day, a forwarded
     //    card, a leak). They are a PARTICIPANT ONLY — no guest is created, they
     //    never appear in the Guests list and Max Guests does not apply.
+    const provenEmail = opts.provenEmail || (Number(client.email_verified) === 1 ? client.email : null);
     const invitedGuest = (existing?.guest_id || alreadyJoined)
         ? null
-        : await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id);
+        : (await guestService.eventGuestFor(event.website_client_id, clientDigits, event.id)
+            // Invited by email and joined by email: the same person, so the same line on the
+            // guest list. Only a PROVEN address counts, never one typed on the form.
+            ?? await guestService.eventGuestForEmail(event.website_client_id, provenEmail, event.id));
 
     let guest;
     let sameTap = false;
@@ -1352,6 +1356,7 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
 };
 
 module.exports = {
+    rsvpEnabledFor,
     joinAccess,
     requestToJoin,
     resolveInvite,

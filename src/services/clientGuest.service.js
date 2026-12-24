@@ -146,7 +146,7 @@ const GUEST_STATUSES = ['added', 'invited', 'pending', 'confirmed', 'declined'];
 const statusSql = (a) => `(CASE WHEN ${a}.event_id IS NULL THEN NULL ELSE COALESCE(
     (SELECT CASE WHEN p.response_type = 'no' OR p.rsvp_status = 'declined' THEN 'declined'
                  WHEN p.response_type = 'yes' OR p.rsvp_status = 'accepted' THEN 'confirmed'
-                 WHEN p.response_type = 'none' AND p.rsvp_status = 'invited' THEN 'confirmed'
+                 WHEN p.response_type = 'none' AND p.rsvp_status = 'invited' AND p.participant_client_id IS NOT NULL THEN 'confirmed'
                  ELSE 'pending' END
        FROM event_participants p
       WHERE p.event_id = ${a}.event_id AND p.deleted_at IS NULL
@@ -724,11 +724,33 @@ const ensureEventGuest = async (hostId, eventId, person, { transaction, companyI
 /** This event's guest with this mobile (last 10 digits), or null. */
 const eventGuestFor = (hostId, mobile, eventId) => findByMobile(hostId, mobile, { eventId });
 
+/**
+ * The guest of one event invited at this email address, for somebody who PROVED the address.
+ * Null unless exactly one guest has it and nobody on the event is that guest already.
+ */
+const eventGuestForEmail = async (hostId, email, eventId) => {
+    const wanted = String(email || '').trim().toLowerCase();
+    if (!wanted) return null;
+    const rows = (await Guest.findAll({
+        where: { website_client_id: hostId, event_id: eventId, email: wanted },
+        attributes: ['id', 'name', 'email', 'mobile'],
+        limit: 5,
+    })).filter((g) => String(g.email).trim().toLowerCase() === wanted); // the collation says é = e
+    if (rows.length !== 1) return null;
+    const [guest] = rows;
+    const key = mobileKey(guest.mobile);
+    const taken = await EventParticipant.count({
+        where: { event_id: eventId, [Op.or]: [{ guest_id: guest.id }, ...(key ? [{ mobile: key }] : [])] },
+    });
+    return taken ? null : guest;
+};
+
 module.exports = {
     WRITABLE_FIELDS,
     designFields,
     ensureEventGuest,
     eventGuestFor,
+    eventGuestForEmail,
     GUEST_STATUSES,
     getGuestFormOptions,
     listGuests,

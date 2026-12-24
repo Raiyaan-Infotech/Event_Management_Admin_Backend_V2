@@ -70,10 +70,11 @@ const SOURCES = ['whatsapp', 'email', 'sms', 'manual', 'import'];
  */
 const RSVP_SLICES = ['attending', 'not_attending', 'maybe', 'no_response'];
 
-const sliceFor = (status) => {
+/** Who joined by QR and has not answered is stored 'pending' + 'none': that is no response, not a Maybe. */
+const sliceFor = ({ rsvp_status: status, response_type: response }) => {
     if (status === 'accepted') return 'attending';
     if (status === 'declined') return 'not_attending';
-    if (status === 'pending') return 'maybe';
+    if (status === 'pending' && response !== 'none') return 'maybe';
     return 'no_response'; // not_responded, invited
 };
 
@@ -139,7 +140,7 @@ const getAnalytics = async (clientId, query = {}) => {
         const heads = Number(guest.party_size) || 1;
         totalGuests += heads;
 
-        rsvpCounts[sliceFor(guest.rsvp_status)] += 1;
+        rsvpCounts[sliceFor(guest)] += 1;
         sourceCounts[guest.invite_source] = (sourceCounts[guest.invite_source] || 0) + 1;
 
         // Anything past not_responded implies the invitation went out, even if
@@ -228,7 +229,7 @@ const getAnalytics = async (clientId, query = {}) => {
     for (const guest of guests) {
         if (!guest.responded_at) continue;
         const row = trendByKey.get(dayKey(new Date(guest.responded_at)));
-        if (row) row[sliceFor(guest.rsvp_status)] += 1;
+        if (row) row[sliceFor(guest)] += 1;
     }
     // No-response is a standing backlog rather than something that happens on a
     // day, so it is carried as the count of invited-but-silent guests, flat

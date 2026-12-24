@@ -1,10 +1,18 @@
-const { Event, Guest, EventParticipant, GuestNote } = require('../models');
+const { Sequelize, Event, Guest, EventParticipant, GuestNote } = require('../models');
 const ApiError = require('../utils/apiError');
 const { mobileKey } = require('./guestFields');
+const { rsvpEnabledFor } = require('./guestRegistration.service');
+const { shownMobile, isUnverified } = require('../utils/participantMobile');
+
+const { Op } = Sequelize;
 
 /**
  * ── RSVP BOARD (portal "RSVP Responses", Jamal's web design 2026-11-04) ─────
- * One row per GUEST of the event (the invitation list), with their answer.
+ * One row per PERSON of the event, with their answer: every guest on the
+ * invitation list, plus everybody on the event who is NOT on that list — since
+ * 2026-12-17 somebody who joins by scanning the QR is a participant only, with
+ * no guest row (guestRegistration.join), and was missing here (2026-12-24).
+ * An invited guest who also scanned is one row: the guest's.
  *
  * Where the answer lives:
  *   · the guest JOINED (an event_participants row matched by guest_id, else the
@@ -12,6 +20,10 @@ const { mobileKey } = require('./guestFields');
  *     the participant's response_type / rsvp_status / party_size / dietary /
  *     notes / responded_at. Changes made here write that row.
  *   · not joined: the organizer's own answer on the guest (rsvp_* columns).
+ *   · not on the guest list: the participant's answer. These rows have
+ *     `is_direct: true`, `guest_id: null` and `id` = MINUS the participant id,
+ *     so an id can never be mistaken for a guest's. update / clear take that id
+ *     too; hide does not (there is no guest row to keep it on).
  *
  * State: yes → confirmed, no → declined, maybe → maybe, no answer → pending
  * when invited (invitation sent or joined), else not_invited.
@@ -24,7 +36,9 @@ const { mobileKey } = require('./guestFields');
 
 const STATE = { yes: 'confirmed', no: 'declined', maybe: 'maybe' };
 const STATES = ['confirmed', 'pending', 'declined', 'maybe', 'not_invited'];
-const P_ATTRS = ['id', 'guest_id', 'mobile', 'rsvp_status', 'response_type', 'party_size', 'dietary_preference',
+const P_ATTRS = ['id', 'event_id', 'guest_id', 'participant_client_id', 'name', 'photo', 'email', 'dial_code', 'mobile', 'unverified_mobile',
+    'relationship', 'rsvp_side', 'gender', 'title', 'city', 'state', 'country', 'invited_at',
+    'rsvp_status', 'response_type', 'party_size', 'dietary_preference',
     'special_requirements', 'notes', 'responded_at', 'invite_source', 'created_at'];
 
 const text = (v, max) => {
@@ -32,24 +46,45 @@ const text = (v, max) => {
     return t ? t.slice(0, max) : null;
 };
 
-/** The participant's answer: yes / no / maybe, or null (not answered). */
-const answerOf = (p) => {
+/**
+ * The participant's answer: yes / no / maybe, or null (not answered). `asked`: the event
+ * collects RSVPs, so "no answer" is Pending (it was Confirmed for a guest whose answer was
+ * reset or whose account was deleted: both leave 'invited' + no answer, 2026-12-24).
+ */
+const answerOf = (p, asked) => {
     if (!p) return null;
     if (p.response_type === 'no' || p.rsvp_status === 'declined') return 'no';
     if (p.response_type === 'yes' || p.rsvp_status === 'accepted') return 'yes';
     if (p.response_type === 'maybe') return 'maybe';
     // RSVP switched off: join writes 'invited' + no answer, and joining is the yes.
-    if (p.response_type === 'none' && p.rsvp_status === 'invited') return 'yes';
+    if (!asked && p.participant_client_id && p.response_type === 'none' && p.rsvp_status === 'invited') return 'yes';
     return null;
 };
+
+/** What rsvpEnabledFor reads. */
+const EVENT_ATTRS = ['id', 'name', 'website_client_id', 'menu_ids', 'subscription_plan_id'];
 
 const ownEvent = async (clientId, rawId) => {
     const event = await Event.findOne({
         where: { id: Number(rawId) || 0, website_client_id: clientId },
-        attributes: ['id', 'name'],
+        attributes: EVENT_ATTRS,
     });
     if (!event) throw ApiError.notFound('That event is not on your account.');
     return event;
+};
+
+/** What a participant row says, in the board's shape. */
+const participantRsvp = (p, asked) => {
+    const answer = answerOf(p, asked);
+    return {
+        participant_id: p.id,
+        joined: true,
+        answer,
+        attending_count: answer === 'no' ? 0 : answer ? Number(p.party_size) || 1 : null,
+        meal_preference: p.dietary_preference,
+        message: p.notes || p.special_requirements || null,
+        responded_at: p.responded_at || (answer ? p.created_at : null),
+    };
 };
 
 /** Each participant, findable by guest id and by mobile (newest wins). */
@@ -68,26 +103,28 @@ const indexParticipants = (parts) => {
 };
 
 /** A board row: the guest + `rsvp` (their answer, wherever it lives). */
-const rowOf = (guest, p) => {
+const rowOf = (guest, p, asked) => {
     const g = guest.toJSON ? guest.toJSON() : guest;
-    const answer = p ? answerOf(p) : (g.rsvp_response || null);
+    const joined = p ? participantRsvp(p, asked) : null;
+    const answer = joined ? joined.answer : (g.rsvp_response || null);
     const invited = !!g.invited_at || !!p || !!answer;
     const channels = Array.isArray(g.invite_channels) ? g.invite_channels : [];
-    const attending = p
-        ? (answer === 'no' ? 0 : answer ? Number(p.party_size) || 1 : null)
-        : (g.rsvp_attending ?? (answer === 'yes' ? g.invite_count || 1 : answer === 'no' ? 0 : null));
     return {
         ...g,
         full_name: g.name,
+        guest_id: g.id,
+        is_direct: false,
         rsvp: {
-            participant_id: p ? p.id : null,
-            joined: !!p,
-            answer,
+            ...(joined ?? {
+                participant_id: null,
+                joined: false,
+                answer,
+                attending_count: g.rsvp_attending ?? (answer === 'yes' ? g.invite_count || 1 : answer === 'no' ? 0 : null),
+                meal_preference: g.rsvp_meal,
+                message: g.rsvp_note,
+                responded_at: g.rsvp_responded_at,
+            }),
             state: answer ? STATE[answer] : invited ? 'pending' : 'not_invited',
-            attending_count: attending,
-            meal_preference: p ? p.dietary_preference : g.rsvp_meal,
-            message: p ? (p.notes || p.special_requirements || null) : g.rsvp_note,
-            responded_at: p ? (p.responded_at || (answer ? p.created_at : null)) : g.rsvp_responded_at,
             // How they came in: the QR join, else the channel the invitation went by.
             source: p && p.invite_source === 'qr' ? 'qr' : (channels[0] || (p ? p.invite_source : null)),
             decline_reason: g.rsvp_decline_reason,
@@ -97,13 +134,60 @@ const rowOf = (guest, p) => {
     };
 };
 
-const loadRows = async (clientId, eventId) => {
-    const [guests, parts] = await Promise.all([
+/** A board row for somebody on the event who is not on the guest list. */
+const directRowOf = (p, asked) => {
+    const rsvp = participantRsvp(p, asked);
+    return {
+        id: -p.id,
+        guest_id: null,
+        is_direct: true,
+        event_id: p.event_id,
+        name: p.name,
+        full_name: p.name,
+        title: p.title,
+        gender: p.gender,
+        photo: p.photo,
+        email: p.email,
+        dial_code: p.dial_code,
+        mobile: shownMobile(p),
+        mobile_unverified: isUnverified(p),
+        city: p.city,
+        state: p.state,
+        country: p.country,
+        relationship: p.relationship,
+        side: p.rsvp_side,
+        is_vip: false,
+        is_visible: true,
+        invite_channels: [],
+        invited_at: p.invited_at,
+        created_at: p.created_at,
+        rsvp: {
+            ...rsvp,
+            state: rsvp.answer ? STATE[rsvp.answer] : 'pending',
+            source: p.invite_source,
+            decline_reason: null,
+            hidden: false,
+            hidden_reason: null,
+        },
+    };
+};
+
+const loadRows = async (clientId, event) => {
+    const eventId = event.id;
+    const [guests, parts, asked] = await Promise.all([
         Guest.findAll({ where: { website_client_id: clientId, event_id: eventId } }),
         EventParticipant.findAll({ where: { event_id: eventId }, attributes: P_ATTRS, order: [['id', 'DESC']] }),
+        rsvpEnabledFor(event),
     ]);
     const find = indexParticipants(parts);
-    return guests.map((g) => rowOf(g, find(g)));
+    // Everybody is one row: with their guest when a guest matches, on their own when none does.
+    const shown = new Set();
+    const rows = guests.map((g) => {
+        const p = find(g);
+        if (p) shown.add(p.id);
+        return rowOf(g, p, asked);
+    });
+    return [...rows, ...parts.filter((p) => !shown.has(p.id)).map((p) => directRowOf(p, asked))];
 };
 
 const time = (r) => (r.rsvp.responded_at ? new Date(r.rsvp.responded_at).getTime() : 0);
@@ -120,7 +204,7 @@ const SORTS = {
  */
 const list = async (clientId, eventId, query = {}) => {
     const event = await ownEvent(clientId, eventId);
-    const all = await loadRows(clientId, event.id);
+    const all = await loadRows(clientId, event);
 
     const showUninvited = ['1', 'true'].includes(String(query.show_uninvited));
     const visible = all.filter((r) => !r.rsvp.hidden);
@@ -175,6 +259,8 @@ const list = async (clientId, eventId, query = {}) => {
             declined_pct: pct(declined), maybe_pct: pct(maybe),
             not_invited: visible.filter((r) => r.rsvp.state === 'not_invited').length,
             total_guests: all.length,
+            // Of `invited`: people on the event who are not on the guest list (joined by QR).
+            direct: all.filter((r) => r.is_direct).length,
         },
         tabs: {
             all: base.length,
@@ -192,22 +278,34 @@ const list = async (clientId, eventId, query = {}) => {
             .filter((r) => r.rsvp.answer && r.rsvp.responded_at)
             .sort(SORTS.response_desc)
             .slice(0, 5)
-            .map((r) => ({ guest_id: r.id, name: r.name, state: r.rsvp.state, attending_count: r.rsvp.attending_count, at: r.rsvp.responded_at })),
+            .map((r) => ({ guest_id: r.guest_id, participant_id: r.rsvp.participant_id, name: r.name, state: r.rsvp.state, attending_count: r.rsvp.attending_count, at: r.rsvp.responded_at })),
     };
 };
 
-/** A guest of the caller (with an event), and that guest's participant row if they joined. */
-const resolve = async (clientId, guestId) => {
-    const guest = await Guest.findOne({ where: { id: Number(guestId) || 0, website_client_id: clientId } });
+/**
+ * The person of a board row: a guest of the caller with their participant row if
+ * they joined, or (a negative id) a participant of the caller's event with no guest.
+ */
+const resolve = async (clientId, rowId) => {
+    const id = Number(rowId) || 0;
+    if (id < 0) {
+        const participant = await EventParticipant.findOne({ where: { id: -id, website_client_id: clientId, event_id: { [Op.ne]: null } } });
+        if (!participant) throw ApiError.notFound('That guest was not found.');
+        return { guest: null, participant };
+    }
+    const guest = await Guest.findOne({ where: { id, website_client_id: clientId } });
     if (!guest || !guest.event_id) throw ApiError.notFound('That guest was not found.');
     const parts = await EventParticipant.findAll({ where: { event_id: guest.event_id }, order: [['id', 'DESC']] });
     return { guest, participant: indexParticipants(parts)(guest) };
 };
 
-const reload = async (clientId, guest) => {
+const reload = async (guest, participant) => {
+    const event = await Event.findByPk((guest || participant).event_id, { attributes: EVENT_ATTRS });
+    const asked = await rsvpEnabledFor(event);
+    if (!guest) return directRowOf(await participant.reload(), asked);
     const parts = await EventParticipant.findAll({ where: { event_id: guest.event_id }, attributes: P_ATTRS, order: [['id', 'DESC']] });
     await guest.reload();
-    return rowOf(guest, indexParticipants(parts)(guest));
+    return rowOf(guest, indexParticipants(parts)(guest), asked);
 };
 
 /**
@@ -248,6 +346,8 @@ const update = async (clientId, guestId, body = {}) => {
             rsvp_responded_at: answered ? now : null,
         });
     }
+    // The decline reason and the notes are kept on the guest; a direct joiner has none.
+    if (!guest) return reload(guest, participant);
     await guest.update({ rsvp_decline_reason: response === 'no' ? text(body.decline_reason, 60) : null });
 
     const adminNote = text(body.admin_note, 2000);
@@ -257,16 +357,17 @@ const update = async (clientId, guestId, body = {}) => {
             category: 'general', visibility: 'internal', created_by_client_id: clientId,
         });
     }
-    return reload(clientId, guest);
+    return reload(guest, participant);
 };
 
 /** Hide Response / Show again — the records stay. */
 const hide = async (clientId, guestId, body = {}) => {
-    const { guest } = await resolve(clientId, guestId);
+    const { guest, participant } = await resolve(clientId, guestId);
+    if (!guest) throw ApiError.badRequest('This person is not on your guest list. You can hide them from Participants.');
     const hidden = body.hidden === undefined ? true : ['1', 'true', true, 1].includes(body.hidden);
     if (hidden && !text(body.reason, 60)) throw ApiError.badRequest('Please choose a reason for hiding.');
     await guest.update({ rsvp_hidden: hidden, rsvp_hidden_reason: hidden ? text(body.reason, 60) : null });
-    return reload(clientId, guest);
+    return reload(guest, participant);
 };
 
 /**
@@ -281,11 +382,11 @@ const clear = async (clientId, guestId) => {
             dietary_preference: null, notes: null, responded_at: null,
         });
     }
-    await guest.update({
+    await guest?.update({
         rsvp_response: null, rsvp_attending: null, rsvp_meal: null, rsvp_note: null,
         rsvp_decline_reason: null, rsvp_responded_at: null,
     });
-    return reload(clientId, guest);
+    return reload(guest, participant);
 };
 
 module.exports = { list, update, hide, clear, answerOf };

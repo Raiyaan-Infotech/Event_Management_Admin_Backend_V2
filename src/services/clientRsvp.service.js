@@ -82,6 +82,11 @@ const BUCKET = {
     invited: 'no_response',
 };
 
+/** Who joined by QR and has not answered is stored 'pending' + 'none': that is no response, not a Maybe. */
+const bucketOf = (row) => (row.rsvp_status === 'pending' && row.response_type === 'none'
+    ? 'no_response'
+    : BUCKET[row.rsvp_status] || 'no_response');
+
 const GUEST_ATTRS = [
     'id', 'event_id', 'name', 'first_name', 'last_name', 'title',
     'email', 'dial_code', 'mobile', 'unverified_mobile', 'whatsapp', 'company', 'table_number',
@@ -142,7 +147,7 @@ const shape = (row) => {
         rsvp_status: j.rsvp_status,
         response_type: j.response_type,
         /** The four buckets the tiles and tabs share. */
-        bucket: BUCKET[j.rsvp_status] || 'no_response',
+        bucket: bucketOf(j),
         party_size: Number(j.party_size) || 1,
         /** 'groom' | 'bride' | null — asked on the RSVP form when the event's
             settings allow it. The relationship is `guest.relationship`. */
@@ -198,7 +203,10 @@ function buildWhere(clientId, query = {}) {
         const stored = Object.entries(BUCKET)
             .filter(([, bucket]) => bucket === query.status)
             .map(([status]) => status);
-        if (stored.length) where.rsvp_status = { [Op.in]: stored };
+        const silent = { rsvp_status: 'pending', response_type: 'none' };
+        if (query.status === 'no_response') where[Op.and] = [{ [Op.or]: [{ rsvp_status: { [Op.in]: stored } }, silent] }];
+        else if (query.status === 'maybe') Object.assign(where, { rsvp_status: 'pending', response_type: { [Op.ne]: 'none' } });
+        else if (stored.length) where.rsvp_status = { [Op.in]: stored };
         else if (RSVP_STATUSES.includes(query.status)) where.rsvp_status = query.status;
     }
 
@@ -242,10 +250,11 @@ const getStats = async (clientId, query = {}) => {
         where,
         attributes: [
             'rsvp_status',
+            'response_type',
             [fn('COUNT', col('id')), 'rows_n'],
             [fn('SUM', col('party_size')), 'heads'],
         ],
-        group: ['rsvp_status'],
+        group: ['rsvp_status', 'response_type'],
         raw: true,
     });
 
@@ -255,7 +264,7 @@ const getStats = async (clientId, query = {}) => {
 
     for (const r of rows) {
         const n = Number(r.rows_n) || 0;
-        buckets[BUCKET[r.rsvp_status] || 'no_response'] += n;
+        buckets[bucketOf(r)] += n;
         total += n;
         heads += Number(r.heads) || 0;
     }
@@ -452,7 +461,7 @@ const getById = async (clientId, id) => {
             id: g.id,
             rsvp_status: g.rsvp_status,
             response_type: g.response_type,
-            bucket: BUCKET[g.rsvp_status] || 'no_response',
+            bucket: bucketOf(g),
             responded_at: g.responded_at,
             party_size: Number(g.party_size) || 1,
             event: g.event
