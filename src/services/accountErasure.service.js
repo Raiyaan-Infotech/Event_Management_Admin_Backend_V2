@@ -47,6 +47,7 @@ const OWN_ROWS = [
     ['event_notification_recipients', 'participant_client_id'],
     // Requests to EventInvit
     ['client_sales_enquiries', 'website_client_id'],
+    ['leads', 'website_client_id'], // notes, replies, events and follow-ups go with it
     ['availability_requests', 'website_client_id'],
     // As a host. No live event is left, so these are remains of deleted ones and the guest book.
     ['events', 'website_client_id'],

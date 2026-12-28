@@ -94,6 +94,18 @@ const contactLimiter = rateLimit({
     handler: handler('You have sent several messages. Please wait a few minutes and try again.'),
 });
 
+/** The app's enquiry form, per account: families and offices share an address, accounts are not shared. */
+const leadLimiter = rateLimit({
+    store: new MySqlRateLimitStore('lead'),
+    passOnStoreError: true,
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => String(req.websiteClient.id),
+    handler: handler('You have sent several enquiries. Please wait a few minutes and try again.'),
+});
+
 /**
  * Login codes sent to ONE email address, whoever asks: keeps an inbox from being flooded and
  * caps the total guesses at a code (5 codes x 5 tries an hour). Only codes really sent count.
@@ -159,4 +171,4 @@ const deletionCodeLimiter = rateLimit({
     handler: handler('Too many codes were requested. Please try again in an hour.'),
 });
 
-module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, emailCodeLimiter, joinEmailCodeLimiter, mobileCodeLimiter, deletionCodeLimiter };
+module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, leadLimiter, emailCodeLimiter, joinEmailCodeLimiter, mobileCodeLimiter, deletionCodeLimiter };

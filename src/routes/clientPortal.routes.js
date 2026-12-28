@@ -41,7 +41,7 @@ const pushAudienceController = require('../controllers/clientPushAudience.contro
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 const eventNotificationTemplateController = require('../controllers/clientEventNotificationTemplate.controller');
 const { isWebsiteClientAuthenticated } = require('../middleware/websiteClientAuth');
-const { codeLimiter, mobileCodeLimiter, deletionCodeLimiter } = require('../middleware/rateLimit');
+const { codeLimiter, mobileCodeLimiter, deletionCodeLimiter, leadLimiter } = require('../middleware/rateLimit');
 const { eventOrganizerAccess } = require('../middleware/eventOrganizerAccess');
 
 /**
@@ -57,6 +57,13 @@ router.use(isWebsiteClientAuthenticated);
 router.use(eventOrganizerAccess);
 
 router.get('/me', controller.me);
+
+// Ads on the mobile app's Home (2026-12-28): active ones only, in order.
+router.get('/app-banners', require('../controllers/appBanner.controller').forApp);
+// The enquiry form an ad opens: a participant who wants an event of their own.
+const leadController = require('../controllers/lead.controller');
+router.get('/lead-options', leadController.formOptions);
+router.post('/leads', leadLimiter, leadController.submit);
 
 // Scan QR + My Favourites (2026-10-28) — the caller's own QR, what a scanned
 // code is (event / person), and the people saved from scans.

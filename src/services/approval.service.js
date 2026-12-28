@@ -31,6 +31,7 @@ function getServiceMap() {
       event_menus: require('./eventMenu.service'),
       home_screen_templates: require('./homeScreenTemplate.service'),
       home_screen_categories: require('./homeScreenCategory.service'),
+      app_banners: require('./appBanner.service'),
       event_responsibilities: require('./eventResponsibility.service'),
 
       // Subscription Plans

@@ -2692,3 +2692,31 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Errors written for the user keep their status: "Storage bucket is not configured" is 400 (was 500), a missing local file on copy / move / rename is 404 (was 500). In move and rename the message says which step failed (copy or delete).
 - Tests: new media-storage-errors 26/26 (S3 stubbed, no database; the old code fails 16 of them), media-delete-by-url passed. NOT tested: live, real S3.
 - Seen, not changed: a failed video trim / export shows ffmpeg's own text (clientGallery.service.js, galleryVideoEditor.service.js); approval.controller.js returns raw error text.
+
+## 2026-12-28 — Ad Management and Lead Management (backend pushed 2026-12-28, admin portal pushed right after it; the app part is LOCAL, not committed)
+- **Ad Management** (admin /admin/app-banners): ads for the app's participant Home, only EventInvit's own promotion. Text ad (hero settings: title, description, background, two buttons, position, colours, overlay) or image ad (one picture). On/off, sort order, centre delete popup.
+  - Table app_banners (ensureAppBanners.js, sql/20261228-app-banners.sql, initial_setup.sql). Admin routes /app-banners, app GET /client/app-banners. The address says "banners" because ad blockers stop "ads".
+  - Ads belong to company 1 and every app user sees them. Shape 2:1, best 1200 x 600, cropped to it on upload.
+  - App: carousel in place of the "All your events. One place." banner, 5 seconds each. No ads, no answer and nothing saved, or a picture that does not load = the own banner stays.
+  - A button (text ad) or a tap (image ad) can open the enquiry form: `link_type: 'enquiry'`, for an image ad kept in button_1_json.
+- **Lead Management** (admin /admin/leads): enquiries from that form. The Contact page again on other data: list, search, filters, details, status, notes, one-way reply, follow-up calendar, spam, archive, delete, export, bell. Plus event category, date and location.
+  - Tables leads, lead_follow_ups, lead_notes, lead_replies, lead_events (ensureLeads.js, sql/20261228-leads.sql). Permissions leads.view / .edit / .delete. Codes LD- and LF-.
+  - Shared code: services/inbox/*, controllers/inbox.controller.js, routes/inbox.routes.js, models/inboxTables.js; Contact and Lead are two instances. In the admin portal InboxContext (hooks/use-contacts.ts) + contact/_components/words.ts. A change there changes both modules.
+  - App form (/enquiry): GET /client/lead-options, POST /client/leads. Name, mobile and email come from the session on the server. 10 sends per 15 minutes per account; the same enquiry within 10 minutes is saved once. Leads go to company 1 and are deleted with the account.
+  - No alert email for a new lead (only the bell). A person without an email address can only be called.
+- Tests, local: app-banners 45, leads 60, contact-messages 146, account-deletion 77, client-delete-account 20, tsc and next build OK. Browser and phone results: Documents\EventInvite_Portal_Test\2026-12-28_ad-management.
+- Order: backend first (tables are made at start), then admin portal, then a new APK. Older apps keep the own banner. NOT tested: live, S3 upload, a real reply email, roles other than Super Admin in the browser.
+- Retested 2026-12-28 before the push: app-banners 45, leads 60, contact-messages 146, account-deletion 77, client-delete-account 20, access-control 155; admin tsc and next build OK. A live database backup was taken first.
+- First real ad, LOCAL copy only (ad #36, the two samples are switched off): "Dreaming of your own event?" / "Plan My Event" opens the enquiry form. Picture CC0 (rawpixel 3283656), files in Documents\EventInvite_Portal_Test\2026-12-28_first-ad.
+- App: a text ad with one button opens from a tap anywhere on the banner; with two buttons each keeps its own.
+
+## 2026-12-28 — Wishes and Chat off for participants (backend pushed as f1aa0fd; the app part is LOCAL, not committed)
+- Until the app has Report and Block. Backend: `PAUSED_FOR_PARTICIPANTS` in clientEvent.service.js leaves `wishes` and `chat` (also `wishes-2`…) out of what a participant is sent, so home themes drop them too. Host, contact person, the event's saved menus and plans are unchanged. Checked on live with build 5: both tiles are gone.
+- Do NOT use Menu Management's switch for this: saving an event or plan while a menu is off drops it for good.
+- App: `pausedMenus` in core/config/paused_features.dart hides the tiles and the Chat button on the Contact Person page, and sends every /event/wishes and /event/chat address to Home. Until that APK is out, build 5 still has the Chat button there.
+- To bring a menu back: take it out of both lists.
+- Still open: the wish and contact-chat API routes answer as before.
+- Tests: new participant-paused-menus 10/10 (the old code fails 2); app paused_menus_test 3/3. Same failures with and without this change: event-wishes (5), event-organizer-access (2), quick-actions stops with an error.
+
+## 2026-12-28 — Terms tick before joining (app only, LOCAL, not committed; also on branch join-terms 46e5692)
+- AppTermsCheckbox / AppLegalText (shared/widgets/app_legal_text.dart): above Confirm, above Send Request, and before mobile Verify on a private event (that verify makes the account). The names link to /terms-conditions and /privacy-policy, also on both login screens. Both pages still show the home page.

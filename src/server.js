@@ -23,6 +23,12 @@ async function startServer() {
     // App Studio themes table (2026-12-18). Awaited: the model reads it on every query.
     await require('./database/ensureAppStudio').ensureAppStudio().catch((e) =>
       console.error('App Studio table check failed:', e.message));
+    // Ad Management table (2026-12-28). Awaited: the app's Home reads it.
+    await require('./database/ensureAppBanners').ensureAppBanners().catch((e) =>
+      console.error('Ad management schema check failed:', e.message));
+    // Lead Management tables (2026-12-28). Awaited: the app's enquiry form writes to them.
+    await require('./database/ensureLeads').ensureLeads().catch((e) =>
+      console.error('Leads schema check failed:', e.message));
     // Contact Messages tables (2026-12-23). Awaited: the public form and the admin list read them.
     await require('./database/ensureContactMessages').ensureContactMessages().catch((e) =>
       console.error('Contact messages schema check failed:', e.message));

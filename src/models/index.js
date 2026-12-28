@@ -71,6 +71,8 @@ db.VendorClient = require('./VendorClient')(sequelize, Sequelize);
 
 // Public website contact form messages, their notes, replies and follow-ups (2026-12-23)
 Object.assign(db, require('./ContactMessages')(sequelize));
+// Enquiries from the mobile app, with the same work tables (2026-12-28)
+Object.assign(db, require('./Leads')(sequelize));
 
 // Website builder color palettes
 db.ColorPalette = require('./ColorPalette')(sequelize, Sequelize);
@@ -90,6 +92,7 @@ db.PlanBadgePlan = require('./PlanBadgePlan')(sequelize, Sequelize);
 // Menu Management — event menu catalogue and its taxonomies
 db.EventCategory = require('./EventCategory')(sequelize, Sequelize);
 db.EventMenu = require('./EventMenu')(sequelize, Sequelize);
+db.AppBanner = require('./AppBanner')(sequelize, Sequelize);
 db.NotificationCategory = require('./NotificationCategory')(sequelize, Sequelize);
 db.NotificationTemplate = require('./NotificationTemplate')(sequelize, Sequelize);
 

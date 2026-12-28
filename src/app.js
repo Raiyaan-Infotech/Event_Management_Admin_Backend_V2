@@ -172,6 +172,8 @@ app.use('/api/v1/app-studio-palettes', require('./routes/appStudioAssets.routes'
 app.use('/api/v1/app-studio-components', require('./routes/appStudioAssets.routes').components);
 // …and the project library ZIP that fills it (2026-12-23).
 app.use('/api/v1/app-studio-library', require('./routes/appStudioLibrary.routes'));
+// Ad Management (2026-12-28): the ads of the mobile app's Home carousel.
+app.use('/api/v1/app-banners', require('./routes/appBanner.routes'));
 app.use('/api/v1/home-screen-categories', require('./routes/homeScreenCategory.routes'));
 // Ornament images placed inside a template — corners, dividers, tops.
 app.use('/api/v1/decorations', require('./routes/decoration.routes'));
@@ -185,6 +187,9 @@ app.use('/api/v1/plan-badges', require('./routes/planBadge.routes'));
 app.use('/api/v1/website-clients', require('./routes/websiteClient.routes'));
 // Client portal — requires a signed-in website client (see websiteClientAuth).
 app.use('/api/v1/client', require('./routes/clientPortal.routes'));
+// Lead Management (2026-12-28): enquiries from the mobile app + their follow-up calendar.
+app.use('/api/v1/leads', require('./routes/lead.routes').messages);
+app.use('/api/v1/lead-follow-ups', require('./routes/lead.routes').followUps);
 // Public website contact form: messages + follow-up calendar (2026-12-23).
 app.use('/api/v1/contact-messages', require('./routes/contactMessage.routes').messages);
 app.use('/api/v1/contact-follow-ups', require('./routes/contactMessage.routes').followUps);
