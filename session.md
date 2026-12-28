@@ -2670,3 +2670,25 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
   - A reviewer may delete the account with the same code; the next login makes it again from the host's entry on the sample event.
   - Tool: src/database/tools/play-review-account.js (--new-code on a PC; --event <id>, --apply, --production on the server). Not run on live.
   - Tests, local: play-review-login 58. NOT tested: live, a phone.
+
+## 2026-12-24 - Everything above from 2026-12-24 is LIVE
+- Entries above still say "NOT committed" as written that day. Live DB backup first: backend server ~/db-backups/event_v2_20261224_0843.sql.gz (5.7 MB, "Dump completed").
+- Commits on main: backend 3087fd7, public site 403be43, client portal 880255f, admin d93fa03. Previous ones for a rollback: 53ff177, 48ffed6, 317443a, d9062dc. Roll back the sites before the backend.
+- Live checks: all four deploys green; new routes answer; mobile proof columns and the two new email templates are there; public site and admin opened at 1440 and 390 without page errors; reply note, Phone channel and bell checked with every write blocked.
+- NOT tested on live: a real code or email, client portal signed in, contact person confirming a mobile, deleting an account, the server log.
+- First start with two PM2 copies: one logs "Mobile proof schema check failed: Deadlock found", the other finishes the job. Harmless when "[mobile proof] columns and table ready" is also there.
+- Home themes on live (Wedding): THM-011 Emerald Garden (#11, design 11, content of v2) and THM-008 Sapphire Evening (#8, design 8) are shown to organizers. THM-009 Emerald Garden Multi Day (#9, design 9) and THM-010 Festive Colours Multi Day (#10, design 10) are published but HIDDEN until the new APK is out: older APKs draw Day 1 on every day.
+- The old live design #6 Emerald Garden (v1) is not used by anything: the API cannot link an existing design to a home theme, so THM-011 has its own. No event theme, default theme (THM-001) or old theme was changed. State before: Downloads\EventInvit_Theme_Assets\new-themes-2026-12-24\*-live-before-20261224.json.
+- App: 2.1.0+4 built from the uncommitted app source, Documents\EventInvite_Mobile_Build\V2\20261224_Event_Invite_V2_build4.apk. Not tried on a phone.
+
+## 2026-12-24 — App Studio: components at project level, assets at theme level (pushed 2026-12-25, admin 6cfe478; admin portal only)
+- App Studio tabs: Themes, Project library (shared by all themes: the ZIP + the whole component list, with add, edit, on/off, delete, Dart file), Theme assets (Fonts, Icons, Colours). Old ?tab=components opens Project library at its components.
+- New "Theme assets" card (app-studio/_components/theme-assets.tsx): heading font, body font, icons, palette and day palettes, by name with a preview. On Theme Details (as published), Edit Theme > Content (the saved draft) and Create Theme (library defaults, then the JSON's). Changed in the builder's Theme panel, as before. The builder keeps its Components list; its "Assets" (pictures) is now "Images".
+- No API, table or published theme changed. New themes without ids take the project library's look; no library ZIP is uploaded LOCALLY, so there a JSON must name its own four ids.
+- Tests, local: browser 61 passed (the 1 other: normal 401 on the login page), app-studio-library 131, theme-by-json 82, home-theme-create, multi-day 31, event-design 32, tsc OK, next build OK (from a copy). Pictures Documents\EventInvite_Portal_Test\2026-12-24_studio-levels (the uploaded library in them is sample data). NOT tested: live, other roles.
+
+## 2026-12-28 — Storage errors no longer show raw messages (pushed 2026-12-28), backend only
+- media.service.js: a failed upload, delete, list, new folder, copy, move or rename now answers "The file could not be uploaded. Please try again." (and the like). Bucket, key, host and server path go to the log only. Closes security review finding 7.
+- Errors written for the user keep their status: "Storage bucket is not configured" is 400 (was 500), a missing local file on copy / move / rename is 404 (was 500). In move and rename the message says which step failed (copy or delete).
+- Tests: new media-storage-errors 26/26 (S3 stubbed, no database; the old code fails 16 of them), media-delete-by-url passed. NOT tested: live, real S3.
+- Seen, not changed: a failed video trim / export shows ffmpeg's own text (clientGallery.service.js, galleryVideoEditor.service.js); approval.controller.js returns raw error text.

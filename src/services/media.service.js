@@ -9,6 +9,16 @@ const logger = require('../utils/logger');
 const ApiError = require('../utils/apiError');
 const { uploadPath } = require('../utils/uploadPath');
 
+/**
+ * What a caller may see of a storage failure. Storage errors name the bucket, the key, the host or
+ * a path on this server, so the detail goes to the log only and the caller gets [message].
+ * An ApiError was written for the caller, so it keeps its own status and text.
+ */
+const storageError = (error, message) => {
+  logger.logError(error);
+  return error instanceof ApiError ? error : ApiError.internal(message);
+};
+
 let sharp;
 try {
   sharp = require('sharp');
@@ -241,8 +251,7 @@ const upload = async (file, options = {}, companyId = 1) => {
 
     return await uploadS3(file, filePath, config, false);
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('File upload failed: ' + error.message);
+    throw storageError(error, 'The file could not be uploaded. Please try again.');
   }
 };
 
@@ -415,8 +424,7 @@ const deleteFile = async (filePath, companyId = 1) => {
     await s3Client.send(command);
     return true;
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('File deletion failed: ' + error.message);
+    throw storageError(error, 'The file could not be deleted. Please try again.');
   }
 };
 
@@ -517,8 +525,7 @@ const listFiles = async (folder = '', companyId = 1) => {
     listCache.set(key, { at: Date.now(), data });
     return data;
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('Failed to list files: ' + error.message);
+    throw storageError(error, 'The files could not be loaded. Please try again.');
   }
 };
 
@@ -636,8 +643,7 @@ const createFolder = async (folder, companyId = 1) => {
     }));
     return { path: folder, name: path.basename(folder) };
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('Failed to create folder: ' + error.message);
+    throw storageError(error, 'The folder could not be created. Please try again.');
   }
 };
 
@@ -664,7 +670,7 @@ const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
       // Only do path.join if targetPath isn't somehow resolving weirdly
       const destFile = uploadPath(targetPath);
 
-      if (!fs.existsSync(srcFile)) throw new Error(`Source file does not exist: ${srcFile}`);
+      if (!fs.existsSync(srcFile)) throw ApiError.notFound('That file no longer exists.');
 
       const destDir = path.dirname(destFile);
       if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
@@ -688,8 +694,7 @@ const copyFile = async (sourcePath, targetFolder, newName, companyId = 1) => {
       return { path: targetPath, name: newName, url: `${baseUrl}/${tgtKey}` };
     }
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('Failed to copy file: ' + error.message);
+    throw storageError(error, 'The file could not be copied. Please try again.');
   }
 };
 
@@ -705,8 +710,7 @@ const moveFile = async (sourcePath, targetFolder, companyId = 1) => {
     await deleteFile(sourcePath, companyId);
     return result;
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('Failed to move file: ' + error.message);
+    throw storageError(error, 'The file could not be moved. Please try again.');
   }
 };
 
@@ -722,8 +726,7 @@ const renameFile = async (pathStr, newName, companyId = 1) => {
     await deleteFile(pathStr, companyId);
     return result;
   } catch (error) {
-    logger.logError(error);
-    throw ApiError.internal('Failed to rename file: ' + error.message);
+    throw storageError(error, 'The file could not be renamed. Please try again.');
   }
 };
 
