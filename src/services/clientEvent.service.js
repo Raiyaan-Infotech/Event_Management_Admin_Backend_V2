@@ -914,6 +914,17 @@ const getAppTheme = async (clientId, eventId, opts = {}) => {
 const HOST_ONLY_MENU_SLUGS = new Set(['guests']);
 
 /**
+ * Menus switched off for PARTICIPANTS in every event, until the app has Report and
+ * Block (Jamal, 2026-12-28). Only what a participant is sent changes: the event's
+ * `menu_ids`, the plan and everything the host and the contact person see stay as
+ * they are. To bring a menu back, take its slug out of this list.
+ *
+ * Not Menu Management's own switch: that one also drops the menu from an event or
+ * plan the next time it is saved.
+ */
+const PAUSED_FOR_PARTICIPANTS = new Set(['wishes', 'chat']);
+
+/**
  * A participant blocked from Wed Wishes WITH "Hide Wed Wishes menu" does not
  * see the menu at all (Jamal's Block Participant screen, 2026-10-16). Removes
  * the `wishes` menu from [presented] events where that applies.
@@ -1046,6 +1057,8 @@ const presentOne = async (event, { platform = 'website', isOwner = true } = {}) 
             // See HOST_ONLY_MENU_SLUGS: this opens the host's guest register,
             // which answers a participant with an empty list.
             if (HOST_ONLY_MENU_SLUGS.has(row.slug)) continue;
+            // The same menu in another category is `wishes-2`, `wishes-3`…
+            if (PAUSED_FOR_PARTICIPANTS.has(row.slug.replace(/-\d+$/, ''))) continue;
             // `family` and `participants` need no extra check: reaching this function as a
             // non-owner already proves the viewer joined the event.
         }
