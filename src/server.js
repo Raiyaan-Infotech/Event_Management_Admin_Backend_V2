@@ -29,6 +29,9 @@ async function startServer() {
     // Lead Management tables (2026-12-28). Awaited: the app's enquiry form writes to them.
     await require('./database/ensureLeads').ensureLeads().catch((e) =>
       console.error('Leads schema check failed:', e.message));
+    // Reports about participants (2026-12-29). Awaited: the app and the admin list use the table.
+    await require('./database/ensureParticipantReports').ensureParticipantReports().catch((e) =>
+      console.error('Participant reports schema check failed:', e.message));
     // Contact Messages tables (2026-12-23). Awaited: the public form and the admin list read them.
     await require('./database/ensureContactMessages').ensureContactMessages().catch((e) =>
       console.error('Contact messages schema check failed:', e.message));

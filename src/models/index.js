@@ -93,6 +93,7 @@ db.PlanBadgePlan = require('./PlanBadgePlan')(sequelize, Sequelize);
 db.EventCategory = require('./EventCategory')(sequelize, Sequelize);
 db.EventMenu = require('./EventMenu')(sequelize, Sequelize);
 db.AppBanner = require('./AppBanner')(sequelize, Sequelize);
+db.ParticipantReport = require('./ParticipantReport')(sequelize, Sequelize);
 db.NotificationCategory = require('./NotificationCategory')(sequelize, Sequelize);
 db.NotificationTemplate = require('./NotificationTemplate')(sequelize, Sequelize);
 

@@ -190,6 +190,8 @@ app.use('/api/v1/client', require('./routes/clientPortal.routes'));
 // Lead Management (2026-12-28): enquiries from the mobile app + their follow-up calendar.
 app.use('/api/v1/leads', require('./routes/lead.routes').messages);
 app.use('/api/v1/lead-follow-ups', require('./routes/lead.routes').followUps);
+// Reports about participants, sent from the mobile app (2026-12-29).
+app.use('/api/v1/participant-reports', require('./routes/participantReport.routes'));
 // Public website contact form: messages + follow-up calendar (2026-12-23).
 app.use('/api/v1/contact-messages', require('./routes/contactMessage.routes').messages);
 app.use('/api/v1/contact-follow-ups', require('./routes/contactMessage.routes').followUps);

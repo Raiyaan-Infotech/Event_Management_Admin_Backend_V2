@@ -38,6 +38,7 @@ const OWN_ROWS = [
     ['event_wish_reads', 'reader_client_id'],
     ['event_wish_reports', 'reporter_client_id'],
     ['event_wish_blocks', 'author_client_id'],
+    ['participant_reports', 'reported_client_id'],
     ['event_wishes', 'author_client_id'],
     ['event_contact_chats', 'participant_client_id'],
     ['event_download_logs', 'participant_client_id'],
@@ -98,6 +99,7 @@ const UNLINK = [
 /** Handled by hand below. */
 const SPECIAL = [
     'event_participants.participant_client_id', 'event_contact_chat_messages.sender_client_id',
+    'participant_reports.reporter_client_id',
 ];
 /** Kept: money records (tax and accounting law). Their personal fields are cleared below. */
 const KEPT = [
@@ -234,6 +236,12 @@ const erase = async (client, transaction) => {
 
     // Written as an event's contact person: the chat is the other guest's, the sender becomes nobody.
     await updateWhere('event_contact_chat_messages', '`sender_client_id` = 0', "`sender_client_id` = :id AND `sender_side` = 'team'");
+
+    // A report the person sent is about somebody else and may still be open: it stays, without them and their words.
+    await updateWhere(
+        'participant_reports', `\`reporter_client_id\` = NULL, \`reporter_name\` = ${sequelize.escape(NAME)}, \`note\` = NULL`,
+        '`reporter_client_id` = :id',
+    );
 
     // Deleted events: the rows no foreign key takes along, then the events themselves (OWN_ROWS).
     await removeWhere('`event_push_audience_members` WHERE `audience_id` IN (SELECT a.`id` FROM `event_push_audiences` a WHERE a.`event_id` IN (:events) OR a.`website_client_id` = :id)', { events });

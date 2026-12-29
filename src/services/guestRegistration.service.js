@@ -1199,6 +1199,8 @@ const participantsDirectory = async (clientId, rawEventId, viewer = null) => {
             ...(shown.mobile && v.fields.contact ? { mobile: g.mobile } : {}),
             ...(shown.email && v.fields.contact ? { email: g.email } : {}),
             has_joined: true,
+            // The app offers Report on everybody but yourself.
+            ...(self ? { is_me: true } : {}),
         });
     }
     return rows;
@@ -1368,6 +1370,7 @@ module.exports = {
     getMyRsvp,
     submitMyRsvp,
     participantsDirectory,
+    participantWhereForClient,
     // exported for tests
     publicEvent,
     eventFromToken,

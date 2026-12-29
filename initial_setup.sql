@@ -10690,6 +10690,39 @@ CREATE TABLE IF NOT EXISTS `client_deletion_codes` (
   CONSTRAINT `fk_deletion_code_client` FOREIGN KEY (`website_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Pending codes for deleting an account';
 
+-- Reports about participants from the mobile app (2026-12-29, src/database/ensureParticipantReports.js).
+CREATE TABLE IF NOT EXISTS `participant_reports` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `company_id` int NOT NULL COMMENT 'Whose staff read it: the company that runs the app',
+  `event_id` int unsigned NOT NULL,
+  `reporter_client_id` int unsigned DEFAULT NULL COMMENT 'NULL = that account was deleted',
+  `reporter_name` varchar(150) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reported_client_id` int unsigned NOT NULL,
+  `reported_name` varchar(150) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'As it was when reported; the person may change it',
+  `reason` varchar(30) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'fake_profile | inappropriate | harassment | spam | other',
+  `note` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `times_reported` int unsigned NOT NULL DEFAULT '1',
+  `last_reported_at` datetime NOT NULL,
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'open' COMMENT 'open | closed',
+  `closed_at` datetime DEFAULT NULL,
+  `closed_by` int DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_participant_report` (`reporter_client_id`,`reported_client_id`,`event_id`),
+  KEY `idx_participant_reports_list` (`company_id`,`status`,`last_reported_at`),
+  KEY `idx_participant_reports_event` (`event_id`),
+  KEY `idx_participant_reports_reported` (`reported_client_id`),
+  CONSTRAINT `fk_participant_report_event` FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_participant_report_reporter` FOREIGN KEY (`reporter_client_id`) REFERENCES `website_clients` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT `fk_participant_report_reported` FOREIGN KEY (`reported_client_id`) REFERENCES `website_clients` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Reports about participants, sent from the mobile app';
+INSERT IGNORE INTO `modules` (`name`, `slug`, `description`) VALUES ('Participant Reports', 'participant_reports', 'Reports about participants from the mobile app');
+INSERT IGNORE INTO `permissions` (`name`, `slug`, `module_id`, `module`)
+  SELECT p.`name`, p.`slug`, m.`id`, 'participant_reports' FROM `modules` m
+  JOIN (SELECT 'View Participant Reports' AS `name`, 'participant_reports.view' AS `slug` UNION ALL SELECT 'Edit Participant Reports', 'participant_reports.edit') p
+  WHERE m.`slug` = 'participant_reports';
+
 -- One-time data changes already applied (2026-12-16, see src/database/ensurePerEventPlans.js).
 -- A fresh database has nothing to reset, so the marker is written here too.
 CREATE TABLE IF NOT EXISTS `data_migrations` (

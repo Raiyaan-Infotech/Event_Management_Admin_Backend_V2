@@ -41,7 +41,7 @@ const pushAudienceController = require('../controllers/clientPushAudience.contro
 const guestRegistrationController = require('../controllers/guestRegistration.controller');
 const eventNotificationTemplateController = require('../controllers/clientEventNotificationTemplate.controller');
 const { isWebsiteClientAuthenticated } = require('../middleware/websiteClientAuth');
-const { codeLimiter, mobileCodeLimiter, deletionCodeLimiter, leadLimiter } = require('../middleware/rateLimit');
+const { codeLimiter, mobileCodeLimiter, deletionCodeLimiter, leadLimiter, reportLimiter } = require('../middleware/rateLimit');
 const { eventOrganizerAccess } = require('../middleware/eventOrganizerAccess');
 
 /**
@@ -371,6 +371,8 @@ router.post('/events/:id/my-rsvp', guestRegistrationController.submitMyRsvp);
 // (that is the host's register, scoped to the host's account). Any guest who
 // joined. See participantsDirectory. (The Family list is /family-members.)
 router.get('/events/:id/participants', guestRegistrationController.participantsDirectory);
+// Report another participant of the event (2026-12-29). Read in admin -> Participant Reports.
+router.post('/events/:id/participants/:participantId/report', reportLimiter, require('../controllers/participantReport.controller').report);
 
 /*
  * Wishlist. `/events/wishlist` is declared BEFORE `/events/:id` for the same
