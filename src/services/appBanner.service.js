@@ -19,12 +19,18 @@ const TYPES = ['text', 'image'];
 const STYLES = ['Primary', 'Outline', 'Ghost'];
 const LAYOUTS = ['left', 'center', 'right', 'space-between', 'stack'];
 const ALIGNMENTS = ['left', 'center', 'right'];
+/** How an ad comes in. The app reads a value it does not know as slide. */
+const TRANSITIONS = ['slide', 'fade', 'zoom', 'none'];
+/** What fits the banner on a phone. The columns are wider: ads written before 2026-12-29 may be longer. */
+const TITLE_MAX = 50;
+const DESCRIPTION_MAX = 150;
+const DESCRIPTION_LINES = 3;
 /** The app is one product: its ads are the platform company's, whatever company the guest is in. */
 const APP_COMPANY_ID = 1;
 /** What the app gets; nothing about who made it. */
 const APP_FIELDS = [
     'id', 'type', 'image_url', 'title', 'description', 'title_color', 'description_color', 'overlay_enabled',
-    'overlay_color', 'overlay_opacity', 'button_1_json', 'button_2_json', 'button_layout', 'content_alignment',
+    'overlay_color', 'overlay_opacity', 'button_1_json', 'button_2_json', 'button_layout', 'content_alignment', 'transition',
 ];
 const MAX_IN_APP = 20;
 
@@ -32,6 +38,11 @@ const text = (raw, max, label) => {
     const s = String(raw ?? '').trim();
     if (s.length > max) throw ApiError.badRequest(`${label} can have at most ${max} characters.`);
     return s || null;
+};
+/** A title or description. Words already stored stay as they are, also when they are over the limit. */
+const adText = (raw, stored, max, label) => {
+    const s = String(raw ?? '').replace(/\r\n?/g, '\n').trim();
+    return s && s === String(stored ?? '').replace(/\r\n?/g, '\n').trim() ? stored : text(s, max, label);
 };
 const oneOf = (raw, list, fallback, label) => {
     if (raw === undefined || raw === null || raw === '') return fallback;
@@ -75,23 +86,29 @@ const imageTap = (raw) => (raw && isOn(raw.enabled) && raw.link_type === 'enquir
     ? { enabled: true, label: '', style: 'Primary', link_type: 'enquiry', link: '' } : null);
 
 /** The whole ad, checked, from what is stored plus what was sent. */
-const clean = (v) => {
+const clean = (v, stored = {}) => {
     const type = oneOf(v.type, TYPES, null, 'Ad type');
     if (!type) throw ApiError.badRequest('Please choose the ad type.');
     const image_url = picture(v.image_url);
+    const transition = oneOf(v.transition, TRANSITIONS, 'slide', 'Transition');
     if (type === 'image') {
         if (!image_url) throw ApiError.badRequest('Please upload the ad image.');
-        return { type, image_url, title: null, description: null, button_1_json: imageTap(v.button_1_json), button_2_json: null };
+        return { type, image_url, transition, title: null, description: null, button_1_json: imageTap(v.button_1_json), button_2_json: null };
     }
-    const title = text(v.title, 70, 'Title');
+    const title = adText(v.title, stored.title, TITLE_MAX, 'Title');
     if (!title) throw ApiError.badRequest('Please enter the title.');
+    const description = adText(v.description, stored.description, DESCRIPTION_MAX, 'Description');
+    if (description && description !== stored.description && description.split('\n').length > DESCRIPTION_LINES) {
+        throw ApiError.badRequest(`Description can have at most ${DESCRIPTION_LINES} lines.`);
+    }
     const opacity = v.overlay_opacity === undefined || v.overlay_opacity === null || v.overlay_opacity === '' ? 60 : Number(v.overlay_opacity);
     if (!Number.isInteger(opacity) || opacity < 0 || opacity > 100) throw ApiError.badRequest('Overlay opacity must be 0 to 100.');
     return {
         type,
         image_url,
+        transition,
         title,
-        description: text(v.description, 300, 'Description'),
+        description,
         title_color: colour(v.title_color, '#FFFFFF', 'Title colour'),
         description_color: colour(v.description_color, '#FFFFFF', 'Description colour'),
         overlay_enabled: v.overlay_enabled === undefined ? 1 : Number(isOn(v.overlay_enabled)),
@@ -110,14 +127,15 @@ module.exports = Object.assign(crud.build({
     moduleSlug: 'app_banners',
     writable: [
         'type', 'image_url', 'title', 'description', 'title_color', 'description_color', 'overlay_enabled', 'overlay_color',
-        'overlay_opacity', 'button_1_json', 'button_2_json', 'button_layout', 'content_alignment', 'sort_order', 'is_active',
+        'overlay_opacity', 'button_1_json', 'button_2_json', 'button_layout', 'content_alignment', 'transition', 'sort_order', 'is_active',
     ],
     searchFields: ['title', 'description'],
     sortableFields: ['sort_order', 'created_at'],
     defaultSort: { sort_by: 'sort_order', sort_order: 'ASC' },
     notFound: 'Ad not found',
     beforeSave: async (payload, { row, companyId, isCreate }) => {
-        Object.assign(payload, clean({ ...(row ? row.toJSON() : {}), ...payload }));
+        const stored = row ? row.toJSON() : {};
+        Object.assign(payload, clean({ ...stored, ...payload }, stored));
         // 2 = waiting for approval, set by the approval middleware.
         if (payload.is_active !== undefined) payload.is_active = Number(payload.is_active) === 2 ? 2 : Number(isOn(payload.is_active));
         // A developer works without a company; the app shows the platform's ads.

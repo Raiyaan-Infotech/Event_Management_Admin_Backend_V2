@@ -17,6 +17,8 @@ module.exports = (sequelize) => sequelize.define('AppBanner', {
     button_2_json: { type: DataTypes.JSON, allowNull: true },
     button_layout: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'left' },
     content_alignment: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'left' },
+    /** How the ad comes in: slide, fade, zoom or none. */
+    transition: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'slide' },
     sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     is_active: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
     created_by: { type: DataTypes.INTEGER, allowNull: true },

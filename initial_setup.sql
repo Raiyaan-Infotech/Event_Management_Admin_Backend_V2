@@ -379,6 +379,7 @@ CREATE TABLE IF NOT EXISTS `app_banners` (
   `button_2_json` json DEFAULT NULL,
   `button_layout` varchar(20) NOT NULL DEFAULT 'left',
   `content_alignment` varchar(10) NOT NULL DEFAULT 'left',
+  `transition` varchar(10) NOT NULL DEFAULT 'slide' COMMENT 'slide, fade, zoom or none',
   `sort_order` int NOT NULL DEFAULT '0',
   `is_active` tinyint NOT NULL DEFAULT '1' COMMENT '1 shown, 0 hidden, 2 waiting for approval',
   `created_by` int DEFAULT NULL,

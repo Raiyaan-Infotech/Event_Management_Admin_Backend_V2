@@ -2720,3 +2720,10 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 
 ## 2026-12-28 — Terms tick before joining (app only, LOCAL, not committed; also on branch join-terms 46e5692)
 - AppTermsCheckbox / AppLegalText (shared/widgets/app_legal_text.dart): above Confirm, above Send Request, and before mobile Verify on a private event (that verify makes the account). The names link to /terms-conditions and /privacy-policy, also on both login screens. Both pages still show the home page.
+
+## 2026-12-29 — Ad Management: phone preview, shorter texts, a transition per ad (backend, admin portal, app)
+- Create / Edit Ad: the preview is a phone with the app's Home, the ad at its real place and size (app-banners/_components/phone-preview.tsx; names and events in it are samples). It stays in view while the form scrolls: `data-sticky-side` in the page lifts the overflow of `<main>` in admin/layout.tsx, on such pages only. Each setting is in the card of what it changes: Ad, Text, Background image, Buttons.
+- Title 50 characters, description 150 characters and 3 lines (form, API, preview, app). Columns keep their size. An older, longer ad is never cut: it can be switched, moved and edited; only new words must fit. Words too high for the banner are drawn smaller, in the app and the preview.
+- `app_banners.transition`: slide (default, as before), fade, zoom, none. It is how that ad comes in; swiping back plays it backwards. Added at server start by ensureAppBanners.js, also to an existing table (sql/20261229-app-banner-transition.sql). The app reads a missing or unknown value as slide; with reduced motion nothing plays by itself.
+- App: home_ads.dart. Needs a new build, version code 8 or higher; build 7 keeps sliding and shows two lines of description (one with stacked buttons).
+- Tests, local: app-banners 57, leads 60, app home_ads 20, tsc and next build OK, browser create / edit of both types at 1366x768, 1919x945 and 390. Pictures Documents\EventInvite_Portal_Test\2026-12-29_ad-phone-preview. NOT tested: a real phone, S3 upload, other roles, dark mode.
