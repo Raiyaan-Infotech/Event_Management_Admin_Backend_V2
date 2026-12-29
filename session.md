@@ -2751,3 +2751,25 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Client portal: a saved invitation picture is drawn at the card's own size (sharper). Saved cards keep their picture until saved again.
 - Order: backend first (makes the table), then the portals, then build 8 to testers. With the old backend Report says "This person cannot be reported right now".
 - Tests, local: participant-reports 48, account-deletion 77, client-delete-account 20, access-control 155, leads 60; app 417 passed, 2 skipped, the 3 known old files do not load; admin tsc + next build OK, page in the browser at 1440 and 375; Report on the Redmi with the new and an old backend. NOT tested: live, a role other than Super Admin in the browser, iOS.
+
+## 2026-12-29 — Public site: line about participant reports (delete-account live; Privacy Policy still to do)
+- Line approved by Jamal: "Reports you send about another participant (reason and note) are seen only by our staff. If you delete your account, the report may stay without your name and note." Checked against participantReport routes / service and accountErasure.service.js: true.
+- /delete-account: added under "What is kept" (delete-account-section.tsx, public site commit a80ec03, pushed). Live page checked at 1440 and 390.
+- /privacy-policy: NOT changed. Its text is a website builder page in the live database, not in the repo. To do in the builder (page id 7): add the line as the last bullet of section 10, "What may stay". Use the HTML source view: the visual editor rewrites the page's HTML as soon as it opens. The effective date (28 December 2026) stays unless Jamal decides otherwise. An agent's save was blocked by the permission check on 2026-12-29; nothing was saved.
+- Tests: tsc and next build OK. The public site has no lint setup.
+
+## 2026-12-29 — Live database: old accounts and events removed, two new clients and events made
+- Cleanup (approved by Jamal): 53 accounts and 34 events deleted; only the Play review data stays (clients 97 and 98, event 64). Backup before it, on the server: ~/db-backups/event_v2_20261229_104713_before-account-cleanup.sql.gz. The leads and 2 sales enquiries were kept, without their account link. The image files of deleted events are still in S3.
+- Made by script straight in the database, so no welcome or "event created" email went out:
+  - Client 104 "Jamal" owns event 67 "Harish & Divya Wedding", 2027-02-14. Client 105 "Ismail" owns event 68 "Surya & Keerthi Wedding", 2027-03-07. Both private, plan 11 Premium, booking amount 0, marked free.
+  - Account 106 "Arun Kumar": guest of 67, participant of 68. Account 107 "Priya Raman": participant of 67, guest of 68. Their mobile numbers are dummies: never send to them.
+- Clients 104 and 105 have a password nobody knows: they use Forgot password. 106 and 107 sign in to the app with an email code.
+- Both dates are outside the configured availability (live is open only until 2026-12-31), so the booking check was skipped. Guest rows and the two answers are dated one day back, so the 20:00 summary emails do not go out for them.
+- Found, not fixed: Edit Event > Invitation Card > Save (client portal) leaves the page before the card picture is made, so invitation_image is not stored. The Customize step of Send Invitation does store it; the two cards were made there. Nothing was sent.
+- NOT tested: a real email code, the phone app, Forgot password with a real email.
+
+## 2026-12-29 — Organizer app "Event Studio": email sign-in, events from a booked date (backend pushed 2026-12-29; app is a LOCAL commit, no GitHub repo)
+- Backend: `/login/email/*` accepts `login_as: organizer` for an active account that owns an event, has a reserved booking or an active plan. Everyone else: 403. Such a session never gets contact-person events (`client_sessions.mobile_unproved`), also in the QR scan. Two-step accounts are still refused. No schema change.
+- App (`Event_Organizer_Mobile_App`): name Event Studio, new logo, Mobile / Email sign-in with a working resend, + makes an event from a booked date and sends `booking_id`, Social Wall removed (its menu is dropped if the API sends it).
+- Found, not fixed: a booked date that is no longer open in Availability cannot become an event ("not configured for event booking"); the server does not check the booking's end date.
+- Tests: organizer-email-login 45 (new), client-email-login 60, access-control 155, account-deletion 77, play-review-login 58. App run on an emulator with the local backend: email code to a created event.

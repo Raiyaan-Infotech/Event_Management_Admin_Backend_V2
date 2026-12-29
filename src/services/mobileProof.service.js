@@ -27,7 +27,7 @@ const sentPatch = (full, hash) => ({ otp_sent_to: full ? sentTag(full, hash) : n
 
 const isProved = (client) => Boolean(client?.mobile_proved) && client.mobile_proved === fullOf(client);
 
-/** The number a request may act as contact person with: proved, and in a session opened by a real sign-in. */
+/** The number a request may act as contact person with: proved, and in a session opened by a real sign-in (an organizer's email login is not one). */
 const provedNumberOf = (client) => (isProved(client) && !client.unprovedSession ? client.mobile_proved : null);
 
 /** Whether [code] is the real code sent to this account's own number (row read with otp_hash). */

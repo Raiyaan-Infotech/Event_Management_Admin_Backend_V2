@@ -10,10 +10,12 @@
  *   - An unknown email is told so, like the mobile login and Forgot password do. Most guests
  *     join with a mobile only; "if you have an account we sent a code" would leave them
  *     waiting for an email that never comes.
+ *   - `login_as: 'organizer'` (2026-12-29, the organizer app) opens only what the account itself
+ *     owns. Events that are somebody's by their mobile number stay closed: an email proves no number.
  */
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { Sequelize, WebsiteClient, ClientEmailLoginCode } = require('../models');
+const { Sequelize, WebsiteClient, ClientEmailLoginCode, Event, EventBooking, SubscriptionPlan } = require('../models');
 const ApiError = require('../utils/apiError');
 const logger = require('../utils/logger');
 const { OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS } = require('./websiteClientOAuth.service');
@@ -25,19 +27,28 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const normalizeEmail = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
+const asOrganizer = (data) => data.login_as === 'organizer';
+
+/** Whether the account ITSELF is a host: an event of its own, a booked date waiting for one, or an active plan. */
+const isHost = async (client) => {
+    const where = { website_client_id: client.id };
+    const [events, bookings, plans] = await Promise.all([
+        Event.count({ where }),
+        EventBooking.count({ where: { ...where, status: 'reserved' } }),
+        client.subscription_plan_id ? SubscriptionPlan.count({ where: { id: client.subscription_plan_id, is_active: 1 } }) : 0,
+    ]);
+    return events + bookings + plans > 0;
+};
+
 /** The one active account holding this email in the tenant (same scope as the email + password login). */
 const findAccount = async (data, vendorId) => {
     const email = normalizeEmail(data.email);
     if (email.length > 255 || !EMAIL_RE.test(email)) {
         throw ApiError.badRequest('Please enter a valid email address.');
     }
-    if (data.login_as === 'organizer') {
-        // Organizer rights hang on the mobile number (eventOrganizer.service), which an email does not prove.
-        throw ApiError.forbidden('Event organizers sign in with their mobile number.');
-    }
     const rows = await WebsiteClient.findAll({
         where: { email, vendor_id: Number(vendorId) || DEFAULT_VENDOR_ID },
-        attributes: ['id', 'name', 'email', 'is_active'],
+        attributes: ['id', 'name', 'email', 'is_active', 'subscription_plan_id'],
         limit: 5,
     });
     // MySQL's collation says "josé@x.com" = "jose@x.com"; those are two different mailboxes.
@@ -55,6 +66,9 @@ const findAccount = async (data, vendorId) => {
     // Two-factor accounts: today a mailbox alone (even with a password reset) does not open them.
     const twoFactor = require('./clientTwoFactor.service');
     if (await twoFactor.isEnabledFor(client.id)) throw ApiError.forbidden(twoFactor.APP_MESSAGE);
+    if (asOrganizer(data) && !(await isHost(client))) {
+        throw ApiError.forbidden('This email address is not registered as an event organizer.');
+    }
     return client;
 };
 
@@ -159,7 +173,11 @@ const verifyCode = async (data = {}, vendorId) => {
         { email_verified: 1, last_login_at: new Date() },
         { where: { id: client.id }, hooks: false },
     );
-    return WebsiteClient.findByPk(client.id);
+    const signedIn = await WebsiteClient.findByPk(client.id);
+    // Kept on the session row (mobileProof.service): never acts as a contact person, even when the
+    // number was proved by an earlier mobile login.
+    if (asOrganizer(data)) signedIn.unprovedSession = true;
+    return signedIn;
 };
 
 module.exports = { requestCode, verifyCode, RESEND_SECONDS };

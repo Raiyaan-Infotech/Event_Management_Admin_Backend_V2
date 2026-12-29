@@ -39,11 +39,13 @@ const relationOf = (p) => {
     return side ? `${side} Side` : null;
 };
 
-/** Ids of the events an ACCOUNT is in: owns, organises, or joined. */
-const accountEventIds = async (clientId) => {
+/** Ids of the events an ACCOUNT is in: owns, organises ([organised]), or joined. */
+const accountEventIds = async (clientId, { organised = true } = {}) => {
     const [owned, joined] = await Promise.all([
         Event.findAll({
-            where: { [Op.or]: [{ website_client_id: clientId }, { organizer_client_id: clientId }] },
+            where: organised
+                ? { [Op.or]: [{ website_client_id: clientId }, { organizer_client_id: clientId }] }
+                : { website_client_id: clientId },
             attributes: ['id'],
             raw: true,
         }),
@@ -63,7 +65,8 @@ const contactEventIds = async (mobile, vendorId) =>
 /** The caller's events — an account, or a signed-in contact person. */
 const callerEventIds = (req) => (req.contactPerson
     ? contactEventIds(req.contactPerson.full, req.contactPerson.vendorId)
-    : accountEventIds(req.websiteClient.id));
+    // A session that proved no mobile number does not get what comes by the number.
+    : accountEventIds(req.websiteClient.id, { organised: !req.websiteClient.unprovedSession }));
 
 /** The event both share — [preferred] (the app's current event) when both
  *  are in it, else the newest — or a refusal. */

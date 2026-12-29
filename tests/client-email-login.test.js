@@ -209,7 +209,7 @@ const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
         const tfa = await account('tfa');
         await m.ClientTwoFactor.create({ website_client_id: tfa.id, is_enabled: true, secret_enc: 'x', secret: 'x', confirmed_at: new Date() });
         ok('two-factor account: sent to the mobile login', (await ask(tfa.email)).status === 403 && !sentTo(tfa.email).length);
-        ok('login_as organizer: mobile only', (await ask(guest.email, { login_as: 'organizer' })).status === 403);
+        ok('login_as organizer: refused for an account that hosts nothing (more in organizer-email-login)', (await ask(guest.email, { login_as: 'organizer' })).status === 403);
 
         const [v] = await sql('SELECT id FROM vendors WHERE id <> ? LIMIT 1', [VENDOR]);
         if (v) {
