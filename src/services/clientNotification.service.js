@@ -45,6 +45,8 @@ const TYPE_CATEGORY = {
     contact_chat_message: 'message',
     contact_chat_resolved: 'message',
     contact_chat_closed: 'message',
+    // Organizer Support (2026-12-30): the EventInvit team wrote to the organizer.
+    organizer_support_reply: 'message',
     // Live Streaming (2026-11-11): a stream was scheduled / went live (the participants' bell).
     live_stream_scheduled: 'message',
     live_stream_live: 'message',

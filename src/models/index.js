@@ -94,6 +94,8 @@ db.EventCategory = require('./EventCategory')(sequelize, Sequelize);
 db.EventMenu = require('./EventMenu')(sequelize, Sequelize);
 db.AppBanner = require('./AppBanner')(sequelize, Sequelize);
 db.ParticipantReport = require('./ParticipantReport')(sequelize, Sequelize);
+db.OrganizerSupportChat = require('./OrganizerSupportChat')(sequelize, Sequelize);
+db.OrganizerSupportMessage = require('./OrganizerSupportMessage')(sequelize, Sequelize);
 db.NotificationCategory = require('./NotificationCategory')(sequelize, Sequelize);
 db.NotificationTemplate = require('./NotificationTemplate')(sequelize, Sequelize);
 

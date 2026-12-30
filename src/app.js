@@ -192,6 +192,8 @@ app.use('/api/v1/leads', require('./routes/lead.routes').messages);
 app.use('/api/v1/lead-follow-ups', require('./routes/lead.routes').followUps);
 // Reports about participants, sent from the mobile app (2026-12-29).
 app.use('/api/v1/participant-reports', require('./routes/participantReport.routes'));
+// Organizer Support (2026-12-30): chat with the organizers who use Event Studio.
+app.use('/api/v1/organizer-support', require('./routes/organizerSupport.routes').admin);
 // Public website contact form: messages + follow-up calendar (2026-12-23).
 app.use('/api/v1/contact-messages', require('./routes/contactMessage.routes').messages);
 app.use('/api/v1/contact-follow-ups', require('./routes/contactMessage.routes').followUps);

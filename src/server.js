@@ -32,6 +32,9 @@ async function startServer() {
     // Reports about participants (2026-12-29). Awaited: the app and the admin list use the table.
     await require('./database/ensureParticipantReports').ensureParticipantReports().catch((e) =>
       console.error('Participant reports schema check failed:', e.message));
+    // Organizer Support tables (2026-12-30). Awaited: Event Studio and the admin portal use them.
+    await require('./database/ensureOrganizerSupport').ensureOrganizerSupport().catch((e) =>
+      console.error('Organizer support schema check failed:', e.message));
     // Contact Messages tables (2026-12-23). Awaited: the public form and the admin list read them.
     await require('./database/ensureContactMessages').ensureContactMessages().catch((e) =>
       console.error('Contact messages schema check failed:', e.message));

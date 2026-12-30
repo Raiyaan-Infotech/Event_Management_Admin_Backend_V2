@@ -57,6 +57,8 @@ router.use(isWebsiteClientAuthenticated);
 router.use(eventOrganizerAccess);
 
 router.get('/me', controller.me);
+// Organizer Support (2026-12-30): the organizer's own chat with the EventInvit team.
+router.use('/support-chat', require('./organizerSupport.routes').client);
 
 // Ads on the mobile app's Home (2026-12-28): active ones only, in order.
 router.get('/app-banners', require('../controllers/appBanner.controller').forApp);

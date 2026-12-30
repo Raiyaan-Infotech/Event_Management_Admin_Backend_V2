@@ -50,6 +50,7 @@ const OWN_ROWS = [
     ['client_sales_enquiries', 'website_client_id'],
     ['leads', 'website_client_id'], // notes, replies, events and follow-ups go with it
     ['availability_requests', 'website_client_id'],
+    ['organizer_support_chats', 'website_client_id'], // the messages go with it
     // As a host. No live event is left, so these are remains of deleted ones and the guest book.
     ['events', 'website_client_id'],
     ['guest_reminders', 'website_client_id'],
@@ -125,6 +126,7 @@ const FILES = [
     // Replies under the person's own wishes go with the wish.
     ['event_wish_comments', ['photo'], '`wish_id` IN (SELECT `id` FROM `event_wishes` WHERE `author_client_id` = :id)'],
     ['event_contact_chat_messages', ['photo'], '`chat_id` IN (SELECT `id` FROM `event_contact_chats` WHERE `participant_client_id` = :id)'],
+    ['organizer_support_messages', ['photo'], '`chat_id` IN (SELECT `id` FROM `organizer_support_chats` WHERE `website_client_id` = :id)'],
     ['event_participants', ['photo'], '`participant_client_id` = :id'],
     ['availability_requests', ['attachment_url'], '`website_client_id` = :id'],
     ['guests', ['photo'], '`website_client_id` = :id'],

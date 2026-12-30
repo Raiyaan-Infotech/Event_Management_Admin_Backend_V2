@@ -118,6 +118,18 @@ const reportLimiter = rateLimit({
     handler: handler('You have sent several reports. Please wait a few minutes and try again.'),
 });
 
+/** Messages of an organizer to EventInvit Support: more than anybody types, too few to flood the team. */
+const supportChatLimiter = rateLimit({
+    store: new MySqlRateLimitStore('support-chat'),
+    passOnStoreError: true,
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => String((req.organizerClient || req.websiteClient).id),
+    handler: handler('You have sent many messages. Please wait a few minutes and try again.'),
+});
+
 /**
  * Login codes sent to ONE email address, whoever asks: keeps an inbox from being flooded and
  * caps the total guesses at a code (5 codes x 5 tries an hour). Only codes really sent count.
@@ -183,4 +195,4 @@ const deletionCodeLimiter = rateLimit({
     handler: handler('Too many codes were requested. Please try again in an hour.'),
 });
 
-module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, leadLimiter, reportLimiter, emailCodeLimiter, joinEmailCodeLimiter, mobileCodeLimiter, deletionCodeLimiter };
+module.exports = { authLimiter, codeLimiter, refreshLimiter, contactLimiter, leadLimiter, reportLimiter, supportChatLimiter, emailCodeLimiter, joinEmailCodeLimiter, mobileCodeLimiter, deletionCodeLimiter };
