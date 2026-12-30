@@ -165,11 +165,12 @@ const TEMPLATE_GATE_ATTRS = ['available_for', 'plan_availability', 'plan_ids'];
  * ── TWO GATES THAT CANNOT BE FULLY ENFORCED YET, AND WHY ─────────────────────
  *
  * 1. `available_for` (Individual Clients / Event Management Companies).
- *    `website_clients` has NO account-type column, so there is nothing to
- *    compare against. A template naming EITHER audience is therefore offered.
+ *    `website_clients` does not say which of the two a client is (`is_client`
+ *    only tells clients from participants), so there is nothing to compare
+ *    against. A template naming EITHER audience is therefore offered.
  *    What IS enforced is the honest half: `available_for: []` means the admin
  *    said nobody, so it is offered to nobody. Per-audience gating needs a
- *    column on website_clients first — adding a guess here would silently hide
+ *    column for it on website_clients first — adding a guess here would silently hide
  *    templates from half the accounts on a rule nobody set.
  *
  * 2. `plan_availability: 'trial'`.

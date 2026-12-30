@@ -47,6 +47,10 @@ async function startServer() {
     // Proved mobile numbers (2026-12-24). Awaited: the client and session models read the columns.
     await require('./database/ensureMobileProof').ensureMobileProof().catch((e) =>
       console.error('Mobile proof schema check failed:', e.message));
+    // Clients apart from participants (2026-12-30). Awaited: the client model reads the column.
+    await require('./database/ensureIsClient').ensureIsClient()
+      .then((r) => { if (r) console.log(`Clients marked: ${r.clients}`); })
+      .catch((e) => console.error('Client mark check failed:', e.message));
     // Codes that confirm deleting an account (2026-12-24). Awaited: the delete screens write to the table.
     await require('./database/ensureAccountDeletion').ensureAccountDeletion().catch((e) =>
       console.error('Account deletion schema check failed:', e.message));

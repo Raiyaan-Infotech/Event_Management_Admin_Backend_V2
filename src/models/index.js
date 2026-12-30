@@ -658,4 +658,19 @@ db.EmailTemplate.belongsTo(db.EmailTemplate, { foreignKey: 'footer_id', as: 'foo
     db.Event.addHook('afterUpdate', (event, options) => (event.changed('contact_phone') ? safely(event, options) : null));
 }
 
+// Whoever makes an event (a draft too) or books a date is a client from then on, even if the
+// account began as a participant's. BEFORE the insert: its foreign key takes a shared lock on
+// the same account row, and two saves at once would then wait for each other for ever.
+{
+    const markClient = async (row, options = {}) => {
+        const where = { id: row.website_client_id };
+        const { transaction } = options;
+        const owner = await db.WebsiteClient.unscoped().findOne({ where, attributes: ['id', 'is_client'], transaction });
+        if (!owner || owner.is_client) return;
+        await db.WebsiteClient.update({ is_client: true }, { where, transaction, hooks: false });
+    };
+    db.Event.addHook('beforeCreate', markClient);
+    db.EventBooking.addHook('beforeCreate', markClient);
+}
+
 module.exports = db;

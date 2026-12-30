@@ -2822,3 +2822,10 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Live: WhatsApp invitations (admin MSG91 page > WhatsApp Invitations switch). First real send worked (Jamal checked).
 - View Invitation link = event token + `~` + the guest's signed code; the public page reports the tap = Clicked and Opened. Template unchanged. Invitations sent before this have no code and stay uncounted.
 - Next: Delivered / Opened from an MSG91 webhook (needs one real report to see its format).
+
+## 2026-12-30 — Clients apart from participants: website_clients.is_client
+- Why: clients and participants share website_clients, and Admin -> Clients guessed who is a client. Guests 106 / 107, made by hand with source admin, got through; the counts had no filter at all.
+- 1 = client: organizer signup, added by an admin, Google / Facebook signup, or the first event (draft too) or booking (hooks in models/index.js). 0 = joined by QR, email or first app login. Not writable from a request, never set back to 0. A date request alone does not set it.
+- Admin -> Clients list and counts use it. Reading one account by id still works for everybody.
+- Added on server start (ensureIsClient.js, SQL 20261230-website-client-is-client.sql); older accounts are marked once (data_migrations). An account made by script for a client must set is_client: true.
+- Tests: client-or-participant 24; related suites as before (client-billing 9 fails, event-organizer-access and event-organizer-link fail the same on the old code).

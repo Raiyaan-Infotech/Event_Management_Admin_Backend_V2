@@ -81,6 +81,14 @@ module.exports = (sequelize) => {
                 defaultValue: 'website',
             },
             /**
+             * Clients (organizers) and participants share this table, because one person can be
+             * both with one login. 1 = a client: signed up as an organizer, was added by an admin,
+             * or made an event or a booking (hooks in models/index.js). 0 = only takes part in
+             * events. Admin -> Clients lists and counts the 1s. Never taken from a request body,
+             * and never set back to 0.
+             */
+            is_client: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+            /**
              * The plan the admin assigned this client.
              *
              * Drives what the client may create in the portal: the plan is

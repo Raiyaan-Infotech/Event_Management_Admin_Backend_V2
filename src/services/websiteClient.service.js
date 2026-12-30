@@ -226,6 +226,7 @@ const register = async (data = {}, vendorId = DEFAULT_VENDOR_ID, companyId = nul
         // host starts with none (was the free plan, 2026-11-18). Never taken from the signup body.
         subscription_plan_id: null,
         source: 'website',
+        is_client: true,
         email_verified: 0,
         mobile_verified: useSignupCode ? 1 : 0,
         ...(proved ? mobileProof.provedPatch(full) : {}),
@@ -358,14 +359,8 @@ const getAll = async (query = {}, companyId = undefined) => {
     if (query.source && query.source !== 'all') where.source = query.source;
     if (query.vendor_id && query.vendor_id !== 'all') where.vendor_id = Number(query.vendor_id);
 
-    // Clients = organizers only (Jamal, 2026-12-16). A guest's first app login makes an
-    // account in this same table (clientOrNull) with no password; signup, admin-create
-    // and Google always leave one. Such a guest-only account is hidden unless it owns
-    // an event or a booking (then it is an organizer too).
-    where[Op.and] = [Sequelize.literal(`NOT (\`WebsiteClient\`.\`source\` = 'website'
-        AND \`WebsiteClient\`.\`password\` IS NULL
-        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.website_client_id = \`WebsiteClient\`.\`id\`)
-        AND NOT EXISTS (SELECT 1 FROM event_bookings b WHERE b.website_client_id = \`WebsiteClient\`.\`id\`))`)];
+    // Organizers only (Jamal, 2026-12-16): guests who sign in to the app have an account here too.
+    where.is_client = true;
 
     return baseService.getAll(WebsiteClient, MODEL_NAME, listQuery, {
         searchFields: ['name', 'email', 'mobile'],
@@ -421,6 +416,7 @@ const create = async (data, userId = null, companyId = undefined) => {
     payload.password = data.password;
 
     payload.source = 'admin';
+    payload.is_client = true;
 
     const created = await baseService.create(WebsiteClient, MODEL_NAME, payload, userId, companyId);
     // Admin-made account: the client has never seen the password, so the email carries it.
@@ -517,9 +513,9 @@ const deleteById = async (id, userId = null, companyId = undefined) => {
     return result;
 };
 
-/** Counts for the list header. One grouped query, not four. */
+/** Counts for the list header, of the same accounts as the list. One grouped query, not four. */
 const getStats = async (companyId = undefined) => {
-    const where = {};
+    const where = { is_client: true };
     if (companyId !== undefined && companyId !== null) where.company_id = companyId;
 
     const rows = await WebsiteClient.findAll({

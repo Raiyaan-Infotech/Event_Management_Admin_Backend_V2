@@ -490,6 +490,7 @@ const findOrCreateFromProfile = async ({ providerName, profile, vendorId, compan
             // into with a guessed password.
             password: null,
             source: providerName,
+            is_client: true,
             provider_id: String(profile.provider_id),
             avatar_url: profile.avatar_url,
             email_verified: profile.email_verified ? 1 : 0,
