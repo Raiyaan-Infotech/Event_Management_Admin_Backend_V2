@@ -2818,3 +2818,7 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - NOT tested: a real message, how WhatsApp crops the card, MSG91's real answer, the live balance.
 - Found, not fixed: on a phone the five step names of the wizard overlap (all channels).
 
+## 2026-12-30 — WhatsApp invitations: Clicked
+- Live: WhatsApp invitations (admin MSG91 page > WhatsApp Invitations switch). First real send worked (Jamal checked).
+- View Invitation link = event token + `~` + the guest's signed code; the public page reports the tap = Clicked and Opened. Template unchanged. Invitations sent before this have no code and stay uncounted.
+- Next: Delivered / Opened from an MSG91 webhook (needs one real report to see its format).

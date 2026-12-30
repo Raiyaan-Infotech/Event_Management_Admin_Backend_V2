@@ -134,9 +134,13 @@ const fake = { active: true, otpChannel: true, authKey: 'made-up-key', invitatio
             header_1: { type: 'image', value: `https://api.eventinvit.in${card}` },
             body_1: { type: 'text', value: 'Rahul Sharma' }, body_2: { type: 'text', value: 'Arjun & Priya Wedding' }, body_3: { type: 'text', value: 'Arjun & Priya' },
             body_4: { type: 'text', value: '14 February 2027' }, body_5: { type: 'text', value: '10:00 AM' }, body_6: { type: 'text', value: 'Grand Palace Hall, Anna Salai, Chennai' },
-            button_1: { subtype: 'url', type: 'text', value: 'EVQ1.aaa.bbb.ccc-_1' },
+            button_1: { subtype: 'url', type: 'text', value: partsOf(mine).components.button_1.value },
         }), partsOf(mine).components);
         let rows = await rowsOf(first.batch_key);
+        const tracking = require('../src/services/invitationTracking.service');
+        const links = t.sent.map((c) => partsOf(c).components.button_1.value.split('~'));
+        ok('button: event token, then each guest\'s own code', links.every((l) => l.length === 2 && l[0] === 'EVQ1.aaa.bbb.ccc-_1')
+            && links.map((l) => tracking.idFromToken(l[1])).sort().join() === rows.map((r) => r.id).sort().join(), links);
         ok('rows: sent (never delivered), marked msg91, own words not used', rows.length === 3 && rows.every((r) => r.status === 'sent' && r.provider === 'msg91' && !r.delivered_at && r.message.includes('warmly invited') && !r.message.includes('my own words')), rows[0]);
         const led = await sql('SELECT country_code c, request_id r FROM whatsapp_messages WHERE event_id = ? ORDER BY country_code', [event.id]);
         ok('ledger: one row per message, with country and id', led.length === 3 && led.map((x) => x.c).sort().join() === '65,91,971' && led.every((x) => /^req-/.test(x.r)), led);
@@ -147,9 +151,23 @@ const fake = { active: true, otpChannel: true, authKey: 'made-up-key', invitatio
         ok('long values stay under 1,024 characters', wa.TEMPLATE.body.length + Object.values(long).join('').length < 1024, wa.TEMPLATE.body.length + Object.values(long).join('').length);
 
         /* ── History ── */
+        const report = async (token) => { const res = { status: () => res, json: () => res }; await require('../src/controllers/invitationTracking.controller').report({ body: { token, action: 'click' } }, res); };
         const history = async () => (await sends.campaigns(client, { event_id: event.id, limit: 50 }));
         let h = await history();
         ok('history: sent 3, delivered 0, completed', h.rows[0].status === 'completed' && h.rows[0].sent === 3 && h.rows[0].delivered === 0 && h.stats.sent === 3 && h.stats.delivered === 0 && h.stats.trackable === 0, h);
+
+        /* ── Click ── */
+        const tapped = links[0][1];
+        await report(`${tapped.slice(0, -1)}${tapped.endsWith('A') ? 'B' : 'A'}`);
+        await report(undefined);
+        ok('click: a made-up code changes nothing', (await rowsOf(first.batch_key)).every((r) => !r.clicked_at && !r.opened_at));
+        await report(tapped);
+        const after = await rowsOf(first.batch_key);
+        const hit = after.filter((r) => r.clicked_at);
+        ok('click: only that guest, opened too', hit.length === 1 && hit[0].id === tracking.idFromToken(tapped) && Boolean(hit[0].opened_at), after);
+        h = await history();
+        ok('click: counted in the history', h.rows[0].clicked === 1 && h.rows[0].opened === 1 && h.stats.clicked === 1 && h.rows[0].delivered === 0, h.rows[0]);
+        await sql('UPDATE invitation_sends SET clicked_at = NULL, opened_at = NULL WHERE batch_key = ?', [first.batch_key]);
 
         /* ── Double send ── */
         const key = invite();

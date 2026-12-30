@@ -3,6 +3,7 @@ const ApiError = require('../utils/apiError');
 const logger = require('../utils/logger');
 const { checkMobile } = require('../utils/phone');
 const msg91 = require('./msg91Whatsapp.service');
+const tracking = require('./invitationTracking.service');
 
 /**
  * The WhatsApp channel of Send Invitation (2026-12-30): fills the template Meta approved and hands
@@ -13,7 +14,8 @@ const msg91 = require('./msg91Whatsapp.service');
  * change here changes nothing on WhatsApp. New wording = a new template, approved by Meta first.
  *
  * SENT = MSG91 accepted it. Nobody tells us yet whether the phone got it (that needs MSG91's
- * webhook), so a WhatsApp row is never shown as delivered or read.
+ * webhook), so a WhatsApp row is never shown as delivered.
+ * CLICKED (and so opened) = the guest tapped View Invitation: their link ends in their own code.
  */
 const PROVIDER = 'msg91';
 const TEMPLATE = {
@@ -27,7 +29,8 @@ const TEMPLATE = {
         'We look forward to celebrating with you!',
     ].join('\n'),
     footer: 'Sent via EventInvit',
-    // Its address is https://client.eventinvit.in/e/{{1}}: only the event's token is sent.
+    // Its address is https://client.eventinvit.in/e/{{1}}: the event's token, then `~` and the guest's own code
+    // (invitationTracking.tokenFor), which the page reports as a click. `~` is never in either.
     button: 'View Invitation',
 };
 /** {{1}} … {{6}} of the body, in Meta's order. */
@@ -128,12 +131,12 @@ const prepare = async (event, known = null) => {
     return headerPicture(event, known);
 };
 
-const componentsFor = (event, client, guestName, picture) => {
+const componentsFor = (event, client, guestName, picture, sendId) => {
     const values = valuesFor(event, client, guestName);
     return {
         header_1: { type: 'image', value: picture },
         ...Object.fromEntries(BODY_ORDER.map((key, i) => [`body_${i + 1}`, { type: 'text', value: values[key] }])),
-        button_1: { subtype: 'url', type: 'text', value: event.qr_token },
+        button_1: { subtype: 'url', type: 'text', value: `${event.qr_token}~${tracking.tokenFor(sendId)}` },
     };
 };
 
@@ -185,7 +188,7 @@ const deliver = async (client, event, rows) => {
             if (!number) { await fail([r.id], guest ? 'This guest has no valid WhatsApp number.' : 'That guest has been removed.'); continue; }
             const out = await msg91.sendInvitation({
                 to: number.to, name: TEMPLATE.name, language: TEMPLATE.language,
-                components: componentsFor(event, client, guest.name, picture),
+                components: componentsFor(event, client, guest.name, picture, r.id),
             });
             if (!out.delivered) { await fail([r.id], REASONS[out.reason] || `WhatsApp did not accept the message: ${out.reason}`); continue; }
             sent += 1;

@@ -11,6 +11,8 @@ const { Op } = Sequelize;
  *    through /public/invite-track/c/… first = clicked (and opened).
  *  - In App: the guest reading it (clientNotification.markRead) = opened; the
  *    button tapped (the app posts /public/invite-track) = clicked.
+ *  - WhatsApp: the View Invitation button opens the public invitation page with the
+ *    guest's token at the end of the link; the page posts /public/invite-track = opened and clicked.
  *  - Push: the push tapped (the app posts /public/invite-track) = opened and clicked.
  *
  * A row is named by a signed token `<id>.<sig>` so a guest's mail or phone can
