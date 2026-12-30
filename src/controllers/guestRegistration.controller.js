@@ -81,6 +81,7 @@ const confirmEmailJoin = asyncHandler(async (req, res) => {
         {
             event: joined.event,
             created: joined.created,
+            rsvp: joined.rsvp,
             client,
             access_token: accessToken,
             refresh_token: refreshToken,

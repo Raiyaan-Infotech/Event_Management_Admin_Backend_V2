@@ -218,6 +218,8 @@ const resolveInvite = async (token) => {
         food_preference_options: foods.map((r) => ({ id: r.id, name: r.name })),
         /** Whether the form should ask "Will you be attending?" — see rsvpEnabledFor. */
         rsvp_enabled: rsvpEnabled,
+        /** What the join form's RSVP step asks (2026-12-30); null = no RSVP step. */
+        rsvp_form: rsvpEnabled ? rsvpSettings.joinFormOf(event) : null,
         /*
           Whether the event has reached its participant limit (§578). A flag,
           not a refusal: the scanner is anonymous here, and somebody who already
@@ -592,6 +594,13 @@ const RESPONSE_TO_STATUS = {
  * `submitMyRsvp`. Only the host can clear it (portal: RSVP -> reset), after
  * which the guest may answer again.
  *
+ * ── THE ANSWER CAN COME WITH THE JOIN (2026-12-30) ──────────────────────────
+ * The app's form asks "Will you be attending?" again. The organizer's RSVP
+ * Settings decide here as on the RSVP screen, but an answer they do not allow
+ * (switched off, deadline gone by, not on offer) is left out instead of
+ * refusing the join. `rsvp` in the result says what is really stored. App
+ * versions that send no answer are asked when they open the event, as before.
+ *
  * ── JOINED BY EMAIL (2026-12-24, eventJoinEmail.service) ────────────────────
  * `account` is null for a brand-new person: `opts.createClient(transaction)`
  * makes the account in the same transaction as the participant row. An account
@@ -639,16 +648,18 @@ const join = async (account, payload = {}, opts = {}) => {
     // says — an older app build, or a hand-made request, must not write an RSVP
     // the host's plan has no screen for. See rsvpEnabledFor.
     const rsvpOn = await rsvpEnabledFor(event);
+    const form = rsvpOn ? rsvpSettings.joinFormOf(event) : null;
 
-    const response = rsvpOn && ['yes', 'no', 'maybe'].includes(payload.response_type)
+    const response = form?.response_options.includes(payload.response_type)
         ? payload.response_type
         : 'none';
 
     // "No. of Guests with you" counts people BROUGHT — so the party is them
     // plus that many. Storing it as party_size directly would undercount every
     // booking by one head. It is part of the RSVP answer, so it is ignored too
-    // when RSVP is off.
-    const extra = rsvpOn ? Math.max(0, Math.min(255, Number(payload.guest_count) || 0)) : 0;
+    // when RSVP is off, when the organizer does not ask for it, and for a "no"
+    // (nobody comes, so a head count would inflate every total).
+    const extra = form?.allow_guest_count && response !== 'no' ? Math.max(0, Math.min(255, Number(payload.guest_count) || 0)) : 0;
 
     // A new row takes every field (with its defaults); an existing one only
     // what the body actually carries — see the header.
@@ -693,7 +704,8 @@ const join = async (account, payload = {}, opts = {}) => {
         fields.unverified_mobile = typedMobile.length > 10 ? typedMobile.slice(-10) : typedMobile;
         fields.dial_code = /^\+\d{1,4}$/.test(String(payload.dial_code || '')) ? payload.dial_code : '+91';
     }
-    if (take('message')) fields.notes = payload.message ? String(payload.message).slice(0, 500) : null;
+    // The message goes with the answer, so one already given keeps its own.
+    if (take('message') && !alreadyAnswered) fields.notes = payload.message ? String(payload.message).slice(0, 500) : null;
     if (writeAnswer) {
         Object.assign(fields, {
             plus_one: extra > 0 ? 1 : 0,
@@ -705,6 +717,9 @@ const join = async (account, payload = {}, opts = {}) => {
             rsvp_status: RESPONSE_TO_STATUS[response] ?? (rsvpOn ? 'pending' : 'invited'),
             responded_at: response === 'none' ? null : new Date(),
         });
+        if (response !== 'none' && form.allow_relationship && rsvpSettings.SIDES.includes(payload.rsvp_side)) {
+            fields.rsvp_side = payload.rsvp_side;
+        }
     }
 
     // Two ways in (Jamal, 2026-12-17 — replaces the 2026-11-03 rule that made
@@ -801,6 +816,7 @@ const join = async (account, payload = {}, opts = {}) => {
 
     if (!sameTap && writeAnswer && fields.response_type !== 'none') {
         await recordGuestAnswer(guest, before, fields, client.id);
+        tellGuestOfAnswer(guest, event.id, client.id);
     }
 
     // Trigger Welcome Invitation (checks client portal on/off pref) — on a
@@ -821,7 +837,12 @@ const join = async (account, payload = {}, opts = {}) => {
     // In — no longer waiting (a no-op when they never were).
     await waitlist.dequeue(event.id, client.id);
 
-    return { event: publicEvent(event), guest, created: !existing && !sameTap };
+    return {
+        event: publicEvent(event),
+        guest,
+        created: !existing && !sameTap,
+        rsvp: { response_type: guest.response_type, party_size: Number(guest.party_size) || 1, notes: guest.notes ?? null },
+    };
 };
 
 /** Is there a place for this account (null = a new person)? Someone already on the event keeps theirs. */
@@ -994,6 +1015,27 @@ async function recordGuestAnswer(guest, before, data, participantClientId) {
         }
     } catch (err) {
         logger.error?.('[guestRegistration.rsvp] history/notification not written:', err.message);
+    }
+}
+
+/**
+ * The guest's own copy of their answer, on the template's ticked channels (in-app / push):
+ * "RSVP Confirmed" for yes and maybe, "RSVP Declined" for no (Jamal, 2026-12-14).
+ */
+function tellGuestOfAnswer(guest, eventId, clientId) {
+    const response = String(guest.response_type);
+    const guests = [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }];
+    if (['yes', 'maybe'].includes(response)) {
+        notificationTrigger.notifyGuests('rsvp_confirmation', {
+            eventId,
+            guests,
+            values: {
+                rsvp_status: response === 'yes' ? 'Attending' : 'Maybe',
+                guest_count: String(Number(guest.party_size) || 1),
+            },
+        });
+    } else if (response === 'no') {
+        notificationTrigger.notifyGuests('rsvp_declined', { eventId, guests, values: { rsvp_status: 'Not Attending' } });
     }
 }
 
@@ -1334,25 +1376,7 @@ const submitMyRsvp = async (clientId, rawEventId, body = {}) => {
     await guest.reload();
     await recordGuestAnswer(guest, before, data, clientId);
 
-    // "RSVP Confirmed" template to the guest on its ticked channels (in-app / push).
-    if (['yes', 'maybe'].includes(String(guest.response_type))) {
-        require('./notificationTrigger.service').notifyGuests('rsvp_confirmation', {
-            eventId: event.id,
-            guests: [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }],
-            values: {
-                rsvp_status: guest.response_type === 'yes' ? 'Attending' : 'Maybe',
-                guest_count: String(Number(guest.party_size) || 1),
-            },
-        });
-    }
-    // "No" -> the RSVP Declined template to the guest (Jamal, 2026-12-14).
-    if (String(guest.response_type) === 'no') {
-        require('./notificationTrigger.service').notifyGuests('rsvp_declined', {
-            eventId: event.id,
-            guests: [{ id: guest.id, name: guest.name, participant_client_id: guest.participant_client_id || clientId }],
-            values: { rsvp_status: 'Not Attending' },
-        });
-    }
+    tellGuestOfAnswer(guest, event.id, clientId);
 
     return getMyRsvp(clientId, eventId);
 };

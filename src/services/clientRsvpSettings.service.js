@@ -79,6 +79,27 @@ const deadlinePassed = (settings, now = new Date()) => {
     return now.getTime() > new Date(`${settings.effective_deadline}T23:59:59.999`).getTime();
 };
 
+/**
+ * The RSVP questions the app's join form asks (2026-12-30), or null when it must not ask: the
+ * organizer switched RSVP off, or the last day to answer has gone by.
+ *
+ * Read by somebody who only holds the invitation, so no deadline here: it follows the event's end
+ * date, and a private event's dates stay out. The join form has always asked for the food
+ * preference, so only a SAVED "off" removes it; the RSVP screen's own default stays off.
+ */
+const joinFormOf = (event) => {
+    const settings = settingsOf(event);
+    if (!settings.enabled || deadlinePassed(settings)) return null;
+    const stored = parse(event?.rsvp_settings);
+    return {
+        response_options: settings.response_options,
+        allow_guest_count: settings.allow_guest_count,
+        allow_food_preference: bool(stored.allow_food_preference, true),
+        allow_special_requests: settings.allow_special_requests,
+        allow_relationship: settings.allow_relationship,
+    };
+};
+
 async function ownEvent(clientId, rawEventId) {
     const id = Number(rawEventId);
     if (!Number.isInteger(id) || id <= 0) throw ApiError.notFound('Event not found.');
@@ -154,5 +175,5 @@ const update = async (clientId, eventId, body = {}) => {
 };
 
 module.exports = {
-    RESPONSE_OPTIONS, SIDES, DEFAULTS, settingsOf, deadlinePassed, get, update,
+    RESPONSE_OPTIONS, SIDES, DEFAULTS, settingsOf, deadlinePassed, joinFormOf, get, update,
 };
