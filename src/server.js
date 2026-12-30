@@ -53,6 +53,9 @@ async function startServer() {
     // invitation_sends.payload + template_code (2026-12-15). Awaited: the model reads them.
     await require('./database/ensureInvitationSendPayload').ensureInvitationSendPayload().catch((e) =>
       console.error('Invitation send schema check failed:', e.message));
+    // WhatsApp invitations (2026-12-30). Awaited: two models read the new columns.
+    await require('./database/ensureWhatsappInvitations').ensureWhatsappInvitations().catch((e) =>
+      console.error('WhatsApp invitations schema check failed:', e.message));
     // The repeat check of invitation sends (2026-12-24). Awaited: every send writes to the table.
     await require('./database/ensureInvitationSendRequests').ensureInvitationSendRequests().catch((e) =>
       console.error('Invitation send requests schema check failed:', e.message));

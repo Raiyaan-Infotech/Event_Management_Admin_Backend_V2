@@ -2773,3 +2773,48 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - App (`Event_Organizer_Mobile_App`): name Event Studio, new logo, Mobile / Email sign-in with a working resend, + makes an event from a booked date and sends `booking_id`, Social Wall removed (its menu is dropped if the API sends it).
 - Found, not fixed: a booked date that is no longer open in Availability cannot become an event ("not configured for event booking"); the server does not check the booking's end date.
 - Tests: organizer-email-login 45 (new), client-email-login 60, access-control 155, account-deletion 77, play-review-login 58. App run on an emulator with the local backend: email code to a created event.
+
+## 2026-12-30 — Organizer app "Event Studio" 1.0.0+2 (app only, LOCAL commit; no backend change)
+- Sign-in opens on Email, Mobile is the second tab. Terms & Conditions and Privacy Policy open the website pages and never tick the box.
+- Plan on Home and Profile comes from `GET /client/billing/event-plans` (plan per event / booked date): coming events first, then the account's plan, then the last finished event. "No plan" only when there is none; a failed request says "Plan not available". Without an account plan, Profile no longer shows "Unlimited" events.
+- Also fixed: Home tiles cut off on 320 wide phones, dead call and contact buttons on Event Info / Directions / Share Venue, Android backup of app data off, request logging off by default in release builds.
+- APK: 20261229_Event_Studio_V2_build2.apk (version code 2, debug key, live API). Installs over build 1.
+- Found, not fixed: the server's answer to an unknown email says "Please sign in with your mobile number", but mobile codes are off on live.
+- Tests: analyze 73 (as before), 104 passed (73 before). Emulator: release build on live up to the unknown-email message; signed-in pages on a debug build with the local backend. NOT tested: a real sign-in on live, a real phone, iOS.
+
+## 2026-12-30 — Organizer app "Event Studio" builds 3 and 4 (app only, NOT committed; no backend change)
+- Build 3: My Events > an event opens the home page guests see, drawn from the App Studio theme of `GET /client/events/:id/app-theme`, view only, with the participant app's components (`packages/eventinvit_ui`, copied). No theme, or it cannot be loaded = Event Details. Organizer's tools stay in Home > Quick Actions. Wishes and Chat are left out, as for participants. Maps key is in android/local.properties (git-ignored).
+- Build 4: Directions and Share Venue use the event's own pin, address and map link; the V1 sample (Mumbai map, route steps, 24 min, 7.8 km, sample link) is gone and the second Directions page is deleted. No pin = no map, with a message. Guest-view pages (Directions, Share, Agenda, Event Info, Downloads) have no organizer bar. Quick Actions > RSVP has Confirmed and Pending, each opens the RSVP List on that filter. Participant Details shows "14 Feb 2027, Sunday • 09:00 AM Onwards".
+- APK: 20261230_Event_Studio_V2_build4.apk (version code 4, debug key, live API), installed on the Redmi over build 3; still signed in.
+- Tests: analyze 73 (as before), 174 passed, 1 skipped. Redmi on live, view only: all pages above. Pictures Documents\EventInvite_Portal_Test\2026-12-30_event-studio-build4.
+- Maps were blank in build 4 (FIXED later on 2026-12-30 by the key settings in Google Cloud, see build 5). Google answered "Authorization failure" (INVALID_ARGUMENT) for com.eventinvite.organizer.v2 with the debug SHA-1, also at 10:32 after Jamal added the app to the key. Same key as the participant app.
+- Found, not fixed: Share Venue's app buttons only show "Sharing via ..." and share nothing; Share by Link / QR end on a sample "Invitation Viewed" page (Rajesh Kumar, Mumbai); Downloads is sample data; "Distance from you" is a straight line. NOT tested: Call, Start Navigation, Copy Link, an event without a pin on the phone, iOS.
+
+## 2026-12-30 — Organizer app "Event Studio" build 5 (app only, NOT committed; no backend change)
+- Share Venue: WhatsApp, Instagram, Telegram, SMS, Email, X and More open with the event's own text (names, date, venue, address, map link). Facebook takes only the map link. QR Code shows a code for the map link. A missing app is said. The Share Venue button opens the share sheet (it only copied the link before).
+- The made-up "Invitation Viewed" page (Rajesh Kumar, Mumbai) was in seven old mock pages that nothing opened; they and their six routes are deleted. The Share It flow stays. Its last page says "Invitation Ready!" and that it is sent once Send is tapped, not "has been sent": the app cannot know.
+- SMS uses Android's own message text field (MainActivity `sms`): with an `sms:` link the Redmi's message app cut the text at "&".
+- APK: 20261230_Event_Studio_V2_build5.apk (version code 5, debug key, live API), installed on the Redmi over build 4; still signed in.
+- Maps load on the Redmi (Directions and Share Venue).
+- Tests: analyze 73 (as before), 186 passed, 1 skipped (test/widget/share_channels_test.dart is new).
+- Redmi, nothing sent: Email, More, Copy Link, QR Code work; WhatsApp, Facebook, Instagram and Telegram say "not installed" (they are not on the phone; Jamal accepts this). Pictures Documents\EventInvite_Portal_Test\2026-12-30_event-studio-build5.
+- NOT checked on the phone: SMS after its fix, the text in X (not installed, so it opens x.com in the browser, which went to sign-in and said "Something went wrong"), the Share It pages (tests only), the app buttons with those apps installed, scanning the QR, iOS.
+- Found, not fixed: Share It sends a link https://eventinvit.com/e/<names>; no page exists behind it (Jamal chose to show it, 2026-10-26) and our domain is eventinvit.in. The participant app's Share Venue has the same dead buttons.
+
+## 2026-12-30 — Organizer app "Event Studio": GitHub repo, build 6 with the real invitation link (app only, no backend change)
+- Repo made by Jamal: Raiyaan-Infotech/Event_Studio_V2. Builds 3 to 5 pushed to main as dbac808.
+- Share It sent https://eventinvit.com/e/<names>, which is not our domain. Now https://client.eventinvit.in/e/<qr token>, the page the invitation emails already use (www.eventinvit.in/e/... is a 404). Without the event's code nothing is shared and the app says so.
+- Edit Event > Event Link shows the same link and Copy works (it said "coming soon").
+- APK: 20261230_Event_Studio_V2_build6.apk (version code 6, debug key, live API), on the Redmi. Tests: analyze 73, 187 passed, 1 skipped. Checked: Share It > Share the Link on the Redmi, and that link in a browser at 390 shows Harish & Divya. NOT checked on the phone: Edit Event > Event Link, sharing to an app.
+- Found, not fixed: the invitation page tells the guest to scan the QR with the app, which a guest who opened the link on that same phone cannot do.
+## 2026-12-30 — WhatsApp invitations through MSG91 (backend + client portal, LOCAL ONLY: not committed, not pushed, no real message sent)
+- Send Invitation > WhatsApp uses the approved template event_invitation_v1 (language en). Header = invitation card, else cover photo; neither = refused before anything is saved. Its button is https://client.eventinvit.in/e/{{1}}, so it opens each event's own invitation (read from MSG91, template not changed).
+- New: whatsappInvitation.service.js, table whatsapp_messages (one row per accepted message, no phone number, for counting per event later), msg91_configs.whatsapp, invitation_sends.provider. Added on server start (ensureWhatsappInvitations.js, SQL 20261230-whatsapp-invitations.sql). Applied to the local DB only.
+- Switch, off by default: PUT /api/v1/msg91-config/whatsapp {"invitations_enabled":true}. Off = the portal says "Coming soon". No toggle in the admin portal yet. MSG91_INVITATIONS_ENABLED=false in .env always wins; a development computer needs =true as well.
+- Guests without a valid number are skipped and shown. Status is Sent or Failed with the reason; Delivered / Read are not known until a webhook exists (part 2: MSG91's docs do not give the exact event names). Old "Recorded" WhatsApp rows have no provider and cannot be sent or resent.
+- Share Event, Guests and RSVPs > Send Invitation by WhatsApp still only record a row and send nothing.
+- Tests: whatsapp-invitation 46, invitation-send-once 28, message-escaping 19, msg91-whatsapp-otp 32, account-deletion 77, client-delete-account 20, all passed. client-messages: 15 checks pass, then its own cleanup stops with an SQL error; not checked whether that is older. Wizard in the browser at 1440 and 390 with MSG91 stubbed: 21 checks passed. Pictures Documents\EventInvite_Portal_Test\2026-12-30_whatsapp-invitation.
+- After those pictures: the preview now greets a guest who can get WhatsApp (tsc, eslint and build only, not opened in the browser again).
+- NOT tested: a real message, how WhatsApp crops the card, MSG91's real answer, the live balance.
+- Found, not fixed: on a phone the five step names of the wizard overlap (all channels).
+

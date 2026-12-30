@@ -86,6 +86,10 @@ const SECTIONS = {
         wa_namespace: str('WhatsApp template namespace', 64, { pattern: /^[A-Za-z0-9_-]+$/, patternMsg: 'Namespace: letters, numbers, _ and - only' }),
         wa_copy_button: bool(),
     },
+    // WhatsApp invitations (2026-12-30): the Send Invitation channel of the client portal.
+    whatsapp: {
+        invitations_enabled: bool(),
+    },
     dlt: {
         entity_id: digits('DLT entity ID'),
         entity_name: str('Principal entity name', 150),
@@ -175,6 +179,7 @@ const DEFAULTS = {
         rate_limit_enabled: true, rate_limit_per_hour: 10, lockout_enabled: true, lockout_minutes: 15,
         wa_number: '', wa_template: '', wa_language: 'en', wa_namespace: '', wa_copy_button: true,
     },
+    whatsapp: { invitations_enabled: false },
     dlt: { entity_id: '', entity_name: '', registration_status: 'not_registered', registration_date: '', approval_date: '', senders: [] },
     sms_templates: { items: [] },
     email: {

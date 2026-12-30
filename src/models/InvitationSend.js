@@ -5,7 +5,7 @@ const { DataTypes } = require('sequelize');
  * See migrations/sql/20261118-invitation-sends.sql. Written and read by
  * clientInvitationSend.service.
  *
- * `status`: 'recorded' (saved; no provider connected yet) | 'scheduled' |
+ * `status`: 'recorded' (being sent; on WhatsApp without `provider`: only saved) | 'scheduled' |
  * 'sent' | 'delivered' | 'failed'.
  */
 module.exports = (sequelize) => {
@@ -18,6 +18,8 @@ module.exports = (sequelize) => {
         /** Invitation History: the send's name (Review step), the same on every row of a batch. */
         campaign_name: { type: DataTypes.STRING(120), allowNull: true },
         channel: { type: DataTypes.STRING(20), allowNull: false },
+        /** 'msg91' = a WhatsApp invitation made for real sending. NULL on WhatsApp = an old saved row: never send it. */
+        provider: { type: DataTypes.STRING(20), allowNull: true },
         subject: { type: DataTypes.STRING(255), allowNull: true },
         message: { type: DataTypes.TEXT, allowNull: false },
         status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'recorded' },

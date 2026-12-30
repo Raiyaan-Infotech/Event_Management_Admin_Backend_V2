@@ -26,6 +26,8 @@ const normalise = (row) => {
         active: Number(row.is_active) === 1 || row.is_active === true,
         // The "OTP" channel switch on the General tab; missing = on.
         otpChannel: !(general.channels && general.channels.otp === false),
+        // WhatsApp invitations (2026-12-30): off until the Super Admin switches them on.
+        invitationsEnabled: (row.whatsapp || {}).invitations_enabled === true,
         authKey: (decrypt(row.auth_key_enc) || '').trim(),
         otp: {
             sms_enabled: otp.sms_enabled === true,

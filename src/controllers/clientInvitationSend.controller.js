@@ -4,8 +4,7 @@ const service = require('../services/clientInvitationSend.service');
 
 /**
  * Invitations flow — Share with Guests (step 3) and Track Responses (step 4).
- * See clientInvitationSend.service: a send is RECORDED in invitation_sends
- * (no WhatsApp / email provider is connected yet). The owner always comes from
+ * See clientInvitationSend.service. The owner always comes from
  * the session (`req.websiteClient`), never the request.
  */
 
@@ -22,8 +21,8 @@ const send = asyncHandler(async (req, res) => {
         data,
         data.status === 'scheduled'
             ? `Invitation scheduled for ${data.recipients} guest${data.recipients === 1 ? '' : 's'}`
-            : data.channel === 'email'
-                ? `Invitation emailed to ${data.delivered} guest${data.delivered === 1 ? '' : 's'}${data.failed ? ` (${data.failed} failed)` : ''}`
+            : data.channel === 'email' || data.channel === 'whatsapp'
+                ? `Invitation ${data.channel === 'email' ? 'emailed' : 'sent on WhatsApp'} to ${data.delivered} guest${data.delivered === 1 ? '' : 's'}${data.failed ? ` (${data.failed} failed)` : ''}`
                 : `Invitation saved for ${data.recipients} guest${data.recipients === 1 ? '' : 's'}`,
     );
 });

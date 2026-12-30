@@ -16,6 +16,8 @@ module.exports = (sequelize) => {
         api: json('api'),
         sms: json('sms'),
         otp: json('otp'),
+        // { invitations_enabled } — database/ensureWhatsappInvitations.js
+        whatsapp: json('whatsapp'),
         dlt: json('dlt'),
         sms_templates: json('sms_templates'),
         email: json('email'),

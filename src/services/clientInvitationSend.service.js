@@ -4,6 +4,7 @@ const { Op } = Sequelize;
 const ApiError = require('../utils/apiError');
 const { escapeHtml: esc } = require('../utils/escapeHtml');
 const guard = require('./invitationSendGuard.service');
+const whatsapp = require('./whatsappInvitation.service');
 
 /**
  * Invitations flow — step 3 "Share with Guests" and step 4 "Track Responses"
@@ -21,8 +22,9 @@ const guard = require('./invitationSendGuard.service');
  * placeholders filled, through SES; the row becomes `sent` or `failed` and the
  * organizer gets the invitation_delivery_report. A scheduled email is sent by
  * eventNotificationScheduler (deliverDue) when its time comes.
- * WHATSAPP IS NOT YET (no WhatsApp Business account): written as `recorded`,
- * never `sent`.
+ * WHATSAPP goes out through MSG91 (2026-12-30, whatsappInvitation.service) when the
+ * Super Admin has switched it on. Those rows have `provider`; WhatsApp rows without it
+ * were only saved, before that day, and are never sent.
  *
  * No RSVP anywhere here (Jamal: "don't use RSVP in the list page"). "Joined" =
  * the guest has scanned the QR and become a participant of the event.
@@ -66,7 +68,7 @@ const ownEvent = async (clientId, rawId) => {
 
 const EVENT_ATTRS = ['id', 'name', 'host_one', 'host_two', 'start_date', 'start_time', 'end_date', 'end_time',
     'venue_name', 'venue_address', 'venue_landmark', 'venue_map_link', 'organizer', 'contact_phone',
-    'contact_email', 'invitation_image', 'event_category_id', 'qr_token', 'company_id'];
+    'contact_email', 'invitation_image', 'cover_image', 'event_category_id', 'qr_token', 'company_id'];
 
 /* ── Email delivery (Jamal, 2026-12-09: "send by email … we have to do that") ── */
 
@@ -240,13 +242,7 @@ const emailBodyHtml = (message, values) => (isHtmlMessage(message)
     : linkify(esc(renderInvite(message, values)).replace(/\n/g, '<br>')));
 
 /** The saved invitation card as an absolute https link (an /uploads path gets the API host). */
-const invitationCardUrl = (event) => {
-    const raw = String(event.invitation_image || '').trim();
-    if (!raw) return '';
-    if (/^https?:\/\//i.test(raw)) return raw;
-    const base = (process.env.APP_URL || 'https://api.eventinvit.in').replace(/\/+$/, '');
-    return `${base}/${raw.replace(/^\/+/, '')}`;
-};
+const invitationCardUrl = (event) => whatsapp.publicUrl(event.invitation_image);
 
 /** The invitation card picture at the top of every invitation email (as the Review preview shows it). */
 const invitationCardHtml = (event) => {
@@ -544,10 +540,14 @@ const deliverPush = async (event, rows, registered = null) => {
     return markOutcome(sentIds, failed);
 };
 
-/** Scheduler (every minute): email the scheduled invitations whose time has come. */
+/** Scheduler (every minute): send the scheduled invitations whose time has come. */
 const deliverDue = async () => {
     const due = await InvitationSend.findAll({
-        where: { channel: { [Op.in]: ['email', 'in_app', 'push'] }, status: 'scheduled', scheduled_at: { [Op.lte]: new Date() } },
+        where: {
+            [Op.or]: [{ channel: { [Op.in]: ['email', 'in_app', 'push'] } }, { channel: 'whatsapp', provider: whatsapp.PROVIDER }],
+            status: 'scheduled',
+            scheduled_at: { [Op.lte]: new Date() },
+        },
         limit: 200,
         order: [['scheduled_at', 'ASC']],
     });
@@ -577,7 +577,7 @@ const deliverDue = async () => {
             continue;
         }
         const now = new Date();
-        for (const ch of ['email', 'in_app', 'push']) {
+        for (const ch of ['email', 'in_app', 'push', 'whatsapp']) {
             const part = list.filter((r) => r.channel === ch);
             if (!part.length) continue;
             await Guest.update(
@@ -589,6 +589,7 @@ const deliverDue = async () => {
                 await deliverEmails(client, event, part, inApp);
             }
             else if (ch === 'in_app') await deliverInApp(event, part);
+            else if (ch === 'whatsapp') await whatsapp.deliver(client, event, part);
             else await deliverPush(event, part);
         }
     }
@@ -626,8 +627,8 @@ const registeredClients = async (guests) => {
 /** Can this guest be reached on this channel? (`clientId`: their app account, for In App.) */
 const reachable = (g, channel, clientId = null) => (channel === 'email'
     ? Boolean(g.email)
-    : channel === 'in_app' || channel === 'push' ? Boolean(clientId) : Boolean(g.whatsapp || g.mobile));
-const missingText = (channel) => (channel === 'email' ? 'an email address' : channel === 'in_app' || channel === 'push' ? 'an EventInvit app account' : 'a mobile number');
+    : channel === 'in_app' || channel === 'push' ? Boolean(clientId) : Boolean(whatsapp.numberOf(g)));
+const missingText = (channel) => (channel === 'email' ? 'an email address' : channel === 'in_app' || channel === 'push' ? 'an EventInvit app account' : 'a valid WhatsApp number');
 
 /**
  * "Joined" per guest: a participant row of this event linked to the guest, or
@@ -660,7 +661,7 @@ const getAudience = async (client, { eventId } = {}) => {
             order: [['name', 'ASC']],
         }),
     ]);
-    const registered = await registeredClients(guests);
+    const [registered, whatsappInfo] = await Promise.all([registeredClients(guests), whatsapp.forPortal(event, client)]);
     const countByGroup = new Map();
     for (const g of guests) if (g.group_id) countByGroup.set(g.group_id, (countByGroup.get(g.group_id) || 0) + 1);
     const groupById = new Map(groups.map((g) => [g.id, g]));
@@ -677,6 +678,8 @@ const getAudience = async (client, { eventId } = {}) => {
             dial_code: g.dial_code,
             mobile: g.mobile,
             whatsapp: g.whatsapp,
+            // A WhatsApp invitation can go to this guest (valid number with its country code).
+            whatsapp_ok: Boolean(whatsapp.numberOf(g)),
             invited_at: g.invited_at,
             // Has an EventInvit app account = "Participant (Registered)".
             registered: registered.has(g.id),
@@ -684,9 +687,10 @@ const getAudience = async (client, { eventId } = {}) => {
                 ? { id: g.group_id, name: groupById.get(g.group_id).name, color: groupById.get(g.group_id).color }
                 : null,
         })),
-        // Email goes out for real (SES); WhatsApp is still only recorded.
-        delivery_connected: false,
+        delivery_connected: whatsappInfo.available,
         email_connected: true,
+        // On or off, and the message Meta approved with this event's values.
+        whatsapp: whatsappInfo,
         audience_channels: AUDIENCE_CHANNELS,
     };
 };
@@ -738,7 +742,7 @@ const cleanPayload = (channel, raw, timezone) => {
  * click"). `channels: ['email', 'in_app', 'whatsapp']` (or the old single
  * `channel`). One row per guest per channel, all under one batch_key; each
  * channel reaches only the guests it can (email address / app account /
- * mobile). Email and In App go out now; WhatsApp is recorded.
+ * mobile). All of them go out now, or at the scheduled time.
  */
 /** The asked-for send time, for the auto name only (checked properly below). */
 const scheduledAtRaw = (body) => { const d = body.scheduled_at ? new Date(body.scheduled_at) : null; return d && !Number.isNaN(d.getTime()) ? d : null; };
@@ -749,8 +753,8 @@ const REPEAT_WAIT_MS = 10_000;
 
 /** The answer to a repeated request: what the FIRST one did, read from its rows. Sends nothing. */
 const repeatAnswer = async (client, { batch_key: batchKey, picked }, { channels, audience, scheduledAt }) => {
-    // `recorded` on a connected channel = still going out.
-    const going = (r) => r.status === 'recorded' && r.channel !== 'whatsapp';
+    // `recorded` = still going out.
+    const going = (r) => r.status === 'recorded';
     let rows;
     for (const until = Date.now() + REPEAT_WAIT_MS; ; await pause(500)) {
         rows = await InvitationSend.findAll({
@@ -775,11 +779,9 @@ const repeatAnswer = async (client, { batch_key: batchKey, picked }, { channels,
     }
     const sum = (k) => Object.values(byChannel).reduce((n, c) => n + c[k], 0);
     const recipients = new Set(rows.map((r) => r.guest_id)).size;
-    const real = channels.some((c) => c !== 'whatsapp');
-    let status = 'recorded';
+    let status = !sum('delivered') && sum('failed') ? 'failed' : 'sent';
     if (rows.some((r) => r.status === 'scheduled')) status = 'scheduled';
     else if (rows.some(going)) status = 'sending';
-    else if (real) status = !sum('delivered') && sum('failed') ? 'failed' : 'sent';
     return {
         batch_key: batchKey,
         campaign_key: `${batchKey}.${channels[0]}`,
@@ -795,7 +797,7 @@ const repeatAnswer = async (client, { batch_key: batchKey, picked }, { channels,
         scheduled_at: scheduledAt,
         sent_at: rows.find((r) => r.sent_at)?.sent_at || null,
         audience,
-        delivery_connected: real,
+        delivery_connected: true,
         duplicate: true,
     };
 };
@@ -815,6 +817,8 @@ const send = async (client, body = {}) => {
     const given = body.messages && typeof body.messages === 'object' ? body.messages : {};
     const messageFor = {};
     for (const ch of channels) {
+        // Meta fixed the wording; whatever the request says is not used.
+        if (ch === 'whatsapp') { messageFor[ch] = whatsapp.storedText(event, client); continue; }
         const m = String(given[ch] ?? body.message ?? '').trim();
         const plain = isHtmlMessage(m) ? htmlToText(m) : m;
         if (!plain) throw ApiError.badRequest(`Please write the ${CHANNEL_LABEL[ch]} message.`);
@@ -861,6 +865,8 @@ const send = async (client, body = {}) => {
         const first = await guard.findByKey(client.id, requestKey, contentHash);
         if (first) return answerFor(first);
     }
+    // Switched off, no picture, no link: refused before anything is saved or sent.
+    const whatsappPicture = channels.includes('whatsapp') ? await whatsapp.prepare(event) : null;
 
     if (scheduledAt) {
         // A time already past is a mistake, not "send now".
@@ -874,7 +880,7 @@ const send = async (client, body = {}) => {
     if (guestIds.length) or.push({ id: { [Op.in]: guestIds } });
     const picked = await Guest.findAll({
         where: { website_client_id: client.id, event_id: event.id, [Op.or]: or },
-        attributes: ['id', 'name', 'email', 'mobile', 'whatsapp'],
+        attributes: ['id', 'name', 'email', 'dial_code', 'mobile', 'whatsapp'],
     });
 
     const registered = await registeredClients(picked);
@@ -913,9 +919,10 @@ const send = async (client, body = {}) => {
             batch_key: batchKey,
             campaign_name: campaignName,
             channel: ch,
+            provider: ch === 'whatsapp' ? whatsapp.PROVIDER : null,
             subject: ch === 'email' ? subject : null,
             message: messageFor[ch],
-            payload: payloadFor[ch],
+            payload: ch === 'whatsapp' ? { ...payloadFor[ch], ...whatsappPicture } : payloadFor[ch],
             template_code: templateCode,
             status,
             scheduled_at: scheduledAt,
@@ -934,7 +941,6 @@ const send = async (client, body = {}) => {
     if (first) return answerFor(first);
     guard.forgetOld(client.id).catch(() => {});
 
-    // Email / In App now = really sent; WhatsApp stays `recorded` until a provider is connected.
     const byChannel = {};
     for (const { ch, guests } of perChannel) {
         const mine = rows.filter((r) => r.channel === ch);
@@ -945,6 +951,7 @@ const send = async (client, body = {}) => {
         }
         if (!scheduledAt && mine.length && ch === 'in_app') outcome = await deliverInApp(event, mine, registered);
         if (!scheduledAt && mine.length && ch === 'push') outcome = await deliverPush(event, mine, registered);
+        if (!scheduledAt && mine.length && ch === 'whatsapp') outcome = await whatsapp.deliver(client, event, mine);
         byChannel[ch] = {
             recipients: guests.length,
             delivered: outcome ? outcome.sent : 0,
@@ -955,7 +962,6 @@ const send = async (client, body = {}) => {
     }
     const delivered = Object.values(byChannel).reduce((n, c) => n + c.delivered, 0);
     const failed = Object.values(byChannel).reduce((n, c) => n + c.failed, 0);
-    const realChannels = channels.filter((c) => c !== 'whatsapp');
 
     return {
         batch_key: batchKey,
@@ -964,7 +970,7 @@ const send = async (client, body = {}) => {
         channel: channels[0],
         channels,
         by_channel: byChannel,
-        status: scheduledAt ? 'scheduled' : realChannels.length && !delivered && failed ? 'failed' : realChannels.length ? 'sent' : 'recorded',
+        status: scheduledAt ? 'scheduled' : !delivered && failed ? 'failed' : 'sent',
         recipients: reachedIds.size,
         delivered,
         failed,
@@ -972,7 +978,7 @@ const send = async (client, body = {}) => {
         scheduled_at: scheduledAt,
         sent_at: scheduledAt ? null : now,
         audience,
-        delivery_connected: realChannels.length > 0,
+        delivery_connected: true,
         duplicate: false,
     };
 };
@@ -1059,7 +1065,7 @@ const list = async (client, query = {}) => {
         }),
         pagination: { page, limit, totalItems: count, totalPages: Math.max(1, Math.ceil(count / limit)) },
         stats: campaign ? null : await stats(client.id, event.id),
-        delivery_connected: false,
+        delivery_connected: await require('./msg91Whatsapp.service').invitationsReady(),
     };
 };
 
@@ -1149,18 +1155,25 @@ const redeliver = async (client, event, asked) => {
     if (!rows.length) throw ApiError.conflict('This invitation was sent just now. Please wait a minute before sending it again.');
     await Guest.update({ invited_at: now }, { where: { website_client_id: client.id, id: { [Op.in]: rows.map((r) => r.guest_id) } } });
     const ch = rows[0].channel;
-    const deliver = { email: () => deliverEmails(client, event, rows), in_app: () => deliverInApp(event, rows), push: () => deliverPush(event, rows) }[ch];
+    const deliver = { email: () => deliverEmails(client, event, rows), in_app: () => deliverInApp(event, rows), push: () => deliverPush(event, rows), whatsapp: () => whatsapp.deliver(client, event, rows) }[ch];
     return { reasons: [], ...(await deliver()), recipients: rows.length };
+};
+
+/** A WhatsApp row saved before WhatsApp was connected must never go out by accident. */
+const assertSendable = (row) => {
+    if (row.channel === 'whatsapp' && row.provider !== whatsapp.PROVIDER) {
+        throw ApiError.badRequest('This invitation was only saved, before WhatsApp was connected. Use Edit & Send Again to send it.');
+    }
 };
 
 /** Resend Invitation (one guest, View Details): the same row, delivered again now. */
 const resend = async (client, id) => {
     const row = await ownRow(client.id, id);
     if (row.status === 'scheduled') throw ApiError.badRequest('This invitation has not gone out yet — it is scheduled.');
-    if (row.channel === 'whatsapp') throw ApiError.badRequest('WhatsApp is not connected yet.');
+    assertSendable(row);
     const guest = await Guest.findOne({
         where: { id: row.guest_id, website_client_id: client.id },
-        attributes: ['id', 'email', 'mobile', 'whatsapp'],
+        attributes: ['id', 'email', 'dial_code', 'mobile', 'whatsapp'],
     });
     if (!guest) throw ApiError.badRequest('That guest has been removed.');
     const account = row.channel === 'in_app' || row.channel === 'push' ? (await registeredClients([guest])).get(guest.id) : null;
@@ -1168,6 +1181,7 @@ const resend = async (client, id) => {
         throw ApiError.badRequest(`This guest has no ${missingText(row.channel).replace(/^an? /, '')} any more.`);
     }
     const event = await ownEvent(client.id, row.event_id);
+    if (row.channel === 'whatsapp') await whatsapp.prepare(event, row.payload);
     await redeliver(client, event, [row]);
     await row.reload();
     return { id: row.id, status: row.status, sent_at: row.sent_at, failed_reason: row.failed_reason || null, delivery_connected: true };
@@ -1191,11 +1205,11 @@ const parseCampaignKey = (key) => {
 const CAMPAIGN_STATUSES = ['completed', 'scheduled', 'sending', 'failed', 'recorded'];
 const RANGES = { today: 0, '7d': 7, '30d': 30, '90d': 90 };
 
-/** Completed / Scheduled / Sending / Failed / Recorded (WhatsApp, not connected) — from the row counts. */
+/** Completed / Scheduled / Sending / Failed / Recorded (WhatsApp, saved before it was connected) — from the row counts. */
 const campaignStatusSql = `CASE
     WHEN SUM(s.status = 'scheduled') = COUNT(*) THEN 'scheduled'
     WHEN SUM(s.status = 'failed') = COUNT(*) THEN 'failed'
-    WHEN MAX(s.channel) = 'whatsapp' THEN 'recorded'
+    WHEN MAX(s.channel) = 'whatsapp' AND MAX(s.provider) IS NULL THEN 'recorded'
     WHEN SUM(s.status IN ('scheduled','recorded')) > 0 THEN 'sending'
     ELSE 'completed' END`;
 
@@ -1221,6 +1235,8 @@ const campaignShape = (r) => {
         sent_on: sentOn,
         scheduled_at: r.scheduled_at,
         recipients: n(r.recipients),
+        sent: n(r.sent),
+        // WhatsApp: only what the phone confirmed (nothing, until MSG91's webhook is connected).
         delivered: n(r.delivered),
         opened: n(r.opened),
         clicked: n(r.clicked),
@@ -1235,7 +1251,8 @@ const campaignSelect = `SELECT s.batch_key, s.channel,
         MIN(s.created_at) AS created_at, MIN(COALESCE(s.sent_at, s.scheduled_at, s.created_at)) AS sent_on,
         MIN(s.scheduled_at) AS scheduled_at,
         COUNT(*) AS recipients,
-        SUM(s.status IN ('sent','delivered')) AS delivered,
+        SUM(s.status IN ('sent','delivered')) AS sent,
+        SUM(s.status = 'delivered' OR (s.status = 'sent' AND s.channel <> 'whatsapp')) AS delivered,
         SUM(s.opened_at IS NOT NULL) AS opened,
         SUM(s.clicked_at IS NOT NULL) AS clicked,
         SUM(s.status = 'failed') AS failed,
@@ -1281,7 +1298,8 @@ const campaigns = async (client, query = {}) => {
             { replacements: { ...rep, limit, offset: (page - 1) * limit } }),
         sequelize.query(`SELECT COUNT(*) AS n FROM (${grouped}) t`, { replacements: rep }),
         sequelize.query(`SELECT channel, COUNT(DISTINCT batch_key) AS n FROM invitation_sends s WHERE ${allWhere} GROUP BY channel`, { replacements: rep }),
-        sequelize.query(`SELECT COUNT(*) AS campaigns, SUM(recipients) AS recipients, SUM(delivered) AS delivered,
+        sequelize.query(`SELECT COUNT(*) AS campaigns, SUM(recipients) AS recipients, SUM(sent) AS sent, SUM(delivered) AS delivered,
+                SUM(IF(channel = 'whatsapp', delivered, recipients)) AS trackable,
                 SUM(opened) AS opened, SUM(clicked) AS clicked, SUM(rsvp) AS rsvp
               FROM (${campaignSelect} WHERE ${allWhere} GROUP BY s.batch_key, s.channel) t`, { replacements: rep }),
         sequelize.query(`SELECT DISTINCT template_code FROM invitation_sends s WHERE ${allWhere} AND template_code IS NOT NULL`, { replacements: rep }),
@@ -1296,7 +1314,10 @@ const campaigns = async (client, query = {}) => {
         stats: {
             campaigns: n(totals.campaigns),
             recipients: n(totals.recipients),
+            sent: n(totals.sent),
             delivered: n(totals.delivered),
+            // Recipients whose delivery is known: the base of the Delivered percentage.
+            trackable: n(totals.trackable),
             opened: n(totals.opened),
             clicked: n(totals.clicked),
             rsvp: n(totals.rsvp),
@@ -1339,11 +1360,12 @@ const campaign = async (client, key) => {
 /** Resend Invitation (whole campaign): to every guest who has not opened it yet, failed ones included. */
 const resendCampaign = async (client, key) => {
     const { channel, rows } = await ownCampaign(client.id, key);
-    if (channel === 'whatsapp') throw ApiError.badRequest('WhatsApp is not connected yet.');
+    assertSendable(rows[0]);
     if (rows.every((r) => r.status === 'scheduled')) throw ApiError.badRequest('This invitation has not gone out yet — it is scheduled.');
     const todo = rows.filter((r) => r.status !== 'scheduled' && !r.opened_at);
     if (!todo.length) throw ApiError.badRequest('Every guest has already opened this invitation.');
     const event = await ownEvent(client.id, rows[0].event_id);
+    if (channel === 'whatsapp') await whatsapp.prepare(event, todo[0].payload);
     const out = await redeliver(client, event, todo);
     return { recipients: out.recipients, delivered: out.sent, failed: out.failed, reasons: out.reasons };
 };

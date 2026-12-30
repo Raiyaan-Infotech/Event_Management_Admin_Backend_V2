@@ -7,6 +7,7 @@ require('dotenv').config();
 for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'SES_ACCESS_KEY_ID', 'SES_SECRET_ACCESS_KEY', 'AWS_REGION', 'SES_REGION']) process.env[k] = '';
 process.env.MSG91_OTP_ENABLED = 'false';
 process.env.MSG91_SMS_OTP_ENABLED = 'false';
+process.env.MSG91_INVITATIONS_ENABLED = 'false';
 
 const net = require('net');
 const blocked = [];

@@ -567,8 +567,8 @@ router.get('/messages/:id', messageController.getById);
 /**
  * Invitations flow (Jamal's design, 2026-11-18): step 3 Share with Guests and
  * step 4 Track Responses. To the event's PHONE-BOOK guests (not participants),
- * saved in invitation_sends — recorded, not delivered, until a WhatsApp / email
- * provider is connected. `audience` comes before `/:id`.
+ * saved in invitation_sends and sent (WhatsApp only when the Super Admin has
+ * switched it on). `audience` comes before `/:id`.
  */
 const invitationSendController = require('../controllers/clientInvitationSend.controller');
 router.get('/invitation-sends/audience', invitationSendController.audience);

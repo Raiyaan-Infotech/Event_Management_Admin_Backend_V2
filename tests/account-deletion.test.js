@@ -318,14 +318,14 @@ const rowsOf = (sql, replacements) => sequelize.query(sql, { replacements, type:
         const [row] = await rowsOf('SELECT * FROM website_clients WHERE id = ?', [leaver.id]);
         const personal = ['email', 'mobile', 'dial_code', 'password', 'provider_id', 'avatar_url', 'cover_image_url', 'bio', 'date_of_birth', 'gender', 'address', 'city', 'otp_hash', 'mobile_proved', 'qr_token', 'last_login_at'];
         ok('the account row is empty and closed', row?.name === NAME && row.deleted_at && Number(row.is_active) === 0 && personal.every((x) => row[x] === null), row);
-        const KEEPS = ['client_invoices', 'client_transactions', 'client_subscriptions', 'client_subscription_events', 'event_bookings'];
+        const KEEPS = ['client_invoices', 'client_transactions', 'client_subscriptions', 'client_subscription_events', 'event_bookings', 'whatsapp_messages'];
         const left = [];
         for (const key of COLUMNS) {
             const [table, column] = key.split('.');
             // eslint-disable-next-line no-await-in-loop
             if (!KEEPS.includes(table) && (await rowsOf(`SELECT 1 FROM \`${table}\` WHERE \`${column}\` = ? LIMIT 1`, [leaver.id])).length) left.push(key);
         }
-        ok(`no row names the account any more (${COLUMNS.size - 5} columns checked)`, !left.length, left);
+        ok(`no row names the account any more (${COLUMNS.size - KEEPS.length} columns checked)`, !left.length, left);
         const text = [];
         for (const [table, cols] of Object.entries(schema)) {
             const chars = cols.filter((c) => /char|text|json/.test(c.y)).map((c) => `CAST(\`${c.c}\` AS CHAR) COLLATE utf8mb4_bin LIKE :mail OR CAST(\`${c.c}\` AS CHAR) COLLATE utf8mb4_bin LIKE :mobile OR CAST(\`${c.c}\` AS CHAR) COLLATE utf8mb4_bin LIKE :name`);

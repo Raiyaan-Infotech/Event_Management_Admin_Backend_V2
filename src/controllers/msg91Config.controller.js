@@ -5,7 +5,7 @@ const { asyncHandler } = require('../utils/helpers');
 /** GET /api/v1/msg91-config */
 const get = asyncHandler(async (req, res) => ApiResponse.success(res, { config: await service.get() }));
 
-/** PUT /api/v1/msg91-config/:section  (general | api | sms | otp | dlt | sms_templates | email | webhook | alerts) */
+/** PUT /api/v1/msg91-config/:section  (general | api | sms | otp | whatsapp | dlt | sms_templates | email | webhook | alerts) */
 const updateSection = asyncHandler(async (req, res) => {
     const config = await service.updateSection(req.params.section, req.body, req.user?.id);
     return ApiResponse.success(res, { config }, 'Settings saved');

@@ -106,6 +106,8 @@ const KEPT = [
     'client_invoices.website_client_id', 'client_transactions.website_client_id',
     'client_subscriptions.website_client_id', 'client_subscription_events.website_client_id',
     'event_bookings.website_client_id',
+    // How many WhatsApp messages each event used: no name, number or text in it.
+    'whatsapp_messages.website_client_id',
 ];
 const COLUMNS = new Set([...OWN_ROWS, ...UNLINK].map(([t, c]) => `${t}.${c}`).concat(SPECIAL, KEPT));
 

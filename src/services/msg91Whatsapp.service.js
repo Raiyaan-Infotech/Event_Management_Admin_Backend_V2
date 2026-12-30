@@ -2,6 +2,7 @@ const axios = require('axios');
 
 const logger = require('../utils/logger');
 const { mobileForLog, textForLog } = require('../utils/logPrivacy');
+const { isDevelopment } = require('../utils/env');
 const settings = require('./msg91Settings.service');
 
 /**
@@ -233,6 +234,22 @@ const sendTemplate = async ({
         if (b && b.value) components[`button_${i + 1}`] = { subtype: 'url', type: 'text', value: String(b.value) };
     });
 
+    return postTemplate(c, { to, name, language: language || c.language, components, purpose });
+};
+
+/** One line out of whatever MSG91 put in a refusal (text, a list, or an object of lists). */
+const refusalText = (data, status) => {
+    const flat = (v) => (v === null || v === undefined || typeof v === 'boolean' ? []
+        : typeof v === 'object' ? Object.values(v).flatMap(flat) : [String(v)]);
+    const text = [data?.message, data?.errors, data?.data].map((v) => flat(v).join('; ').trim()).find(Boolean);
+    return (text || `http_${status}`).slice(0, 180);
+};
+
+/**
+ * The one place a template by name goes to MSG91. `requestId` is MSG91's id of the message.
+ * MSG91 can say "no" with http 200 in three ways: type error, status fail, hasError.
+ */
+const postTemplate = async (c, { to, name, language, components, purpose }) => {
     const body = {
         integrated_number: c.number,
         content_type: 'template',
@@ -241,7 +258,7 @@ const sendTemplate = async ({
             type: 'template',
             template: {
                 name,
-                language: { code: language || c.language, policy: 'deterministic' },
+                language: { code: language, policy: 'deterministic' },
                 ...(c.namespace ? { namespace: c.namespace } : {}),
                 to_and_components: [{ to: [to], components }],
             },
@@ -254,17 +271,40 @@ const sendTemplate = async ({
             timeout: TIMEOUT_MS,
             validateStatus: () => true,
         });
-        const ok = res.status >= 200 && res.status < 300 && res.data?.type !== 'error';
+        const d = res.data;
+        const ok = res.status >= 200 && res.status < 300 && d?.type !== 'error'
+            && d?.hasError !== true && !['fail', 'error'].includes(String(d?.status).toLowerCase());
         if (!ok) {
-            logger.error?.(`[MSG91] ${purpose} "${name}" to ${mobileForLog(to)} REFUSED (http ${res.status}): ${textForLog(res.data)}`);
-            return { delivered: false, reason: res.data?.message || `http_${res.status}` };
+            logger.error?.(`[MSG91] ${purpose} "${name}" to ${mobileForLog(to)} REFUSED (http ${res.status}): ${textForLog(d)}`);
+            return { delivered: false, reason: refusalText(d, res.status) };
         }
-        logger.info?.(`[MSG91] ${purpose} "${name}" delivered to ${mobileForLog(to)}`);
-        return { delivered: true, reason: null };
+        logger.info?.(`[MSG91] ${purpose} "${name}" accepted for ${mobileForLog(to)}`);
+        return { delivered: true, reason: null, requestId: String(d?.request_id || d?.data?.request_id || '').slice(0, 64) || null };
     } catch (err) {
         logger.error?.(`[MSG91] ${purpose} "${name}" to ${mobileForLog(to)} FAILED: ${err.message}`);
-        return { delivered: false, reason: err.code === 'ECONNABORTED' ? 'timeout' : 'network' };
+        return { delivered: false, reason: ['ECONNABORTED', 'ETIMEDOUT'].includes(err.code) ? 'timeout' : 'network' };
     }
 };
 
-module.exports = { sendOtp, sendTemplate, isConfigured, isDisabled, toWhatsAppNumber, ENDPOINT };
+/**
+ * Are WhatsApp INVITATIONS switched on? Their own switch (msg91_configs.whatsapp, off by default),
+ * separate from the WhatsApp OTP one. MSG91_INVITATIONS_ENABLED=false turns them off whatever the
+ * admin page says; a development computer needs =true as well, so a copy of the live settings
+ * cannot send from there.
+ */
+const invitationsReady = async () => {
+    const db = await settings.load();
+    const env = (process.env.MSG91_INVITATIONS_ENABLED || '').trim().toLowerCase();
+    if (env === 'false' || (isDevelopment() && env !== 'true')) return false;
+    if (!db || !db.active || !db.invitationsEnabled) return false;
+    const c = config();
+    return Boolean(c.authKey && c.number);
+};
+
+/** One invitation to one full number (country code + number, digits only). Same result shape as sendTemplate. */
+const sendInvitation = async ({ to, name, language, components }) => {
+    if (!(await invitationsReady())) return { delivered: false, reason: 'disabled' };
+    return postTemplate(config(), { to, name, language, components, purpose: 'invitation' });
+};
+
+module.exports = { sendOtp, sendTemplate, sendInvitation, invitationsReady, isConfigured, isDisabled, toWhatsAppNumber, ENDPOINT };
