@@ -28,6 +28,7 @@ const MENU_OF = {
     'contact-chats': 'chat',
     participants: 'participants',
     'participant-settings': 'participants',
+    'participant-reports': 'participants',
     attendance: 'participants',
     scan: 'participants',
     rsvps: 'rsvp',

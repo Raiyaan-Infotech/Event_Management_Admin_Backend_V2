@@ -22,4 +22,20 @@ module.exports = {
         await logActivity(req.user.id, 'update', 'participant_reports', `${message} (${data.code})`, null, null, req);
         return ApiResponse.success(res, data, message);
     }),
+    /** Block / unblock in the report's event. The log is where the staff member is kept. */
+    setBlocked: asyncHandler(async (req, res) => {
+        const data = await service.setBlocked(req.companyId, req.params.id, req.body || {});
+        const message = data.participant.is_blocked ? 'Person blocked in this event' : 'Person unblocked in this event';
+        await logActivity(req.user.id, 'update', 'participant_reports', `${message} (${data.code})`, null, null, req);
+        return ApiResponse.success(res, data, message);
+    }),
+
+    /** The organizer, for one event of their own: /client/events/:id/participant-reports. */
+    listForOrganizer: asyncHandler(async (req, res) => ApiResponse.success(
+        res, await service.listForOrganizer(req.websiteClient.id, req.params.id, req.query), 'Loaded',
+    )),
+    setStatusForOrganizer: asyncHandler(async (req, res) => {
+        const data = await service.setStatusForOrganizer(req.websiteClient.id, req.params.id, req.params.reportId, req.body?.status);
+        return ApiResponse.success(res, data, data.status === 'closed' ? 'Report closed' : 'Report opened again');
+    }),
 };

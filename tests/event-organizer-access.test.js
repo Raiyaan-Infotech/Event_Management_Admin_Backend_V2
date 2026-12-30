@@ -77,9 +77,11 @@ const freeNumber = async () => {
         const stranger = await account('Access Test Stranger');
 
         // The owner names the organizer by typing their number on the event.
+        // Read first, so the answer "organises nothing" is cached: saving the number must drop it.
+        ok('nobody before the number is saved', (await organisedBy(org)).size === 0);
         await event.update({ contact_phone: `+91 ${org.mobile}` });
-        ok('saving the number links the organizer', await organizer.syncEvent(event) === Number(org.id));
-        ok('organisedBy knows it', (await organisedBy(org.id)).get(Number(event.id)) === Number(owner.id));
+        await organizer.syncEvent(event);
+        ok('saving the number makes them the organizer at once', (await organisedBy(org)).get(Number(event.id)) === Number(owner.id));
 
         const E = event.id;
         const asOwner = (r) => r.nexted && r.as === Number(owner.id) && r.organizer === Number(org.id);

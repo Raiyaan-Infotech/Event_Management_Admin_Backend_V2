@@ -2829,3 +2829,13 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Admin -> Clients list and counts use it. Reading one account by id still works for everybody.
 - Added on server start (ensureIsClient.js, SQL 20261230-website-client-is-client.sql); older accounts are marked once (data_migrations). An account made by script for a client must set is_client: true.
 - Tests: client-or-participant 24; related suites as before (client-billing 9 fails, event-organizer-access and event-organizer-link fail the same on the old code).
+
+## 2026-12-30 — Participant reports: the organizer acts too (backend + both portals)
+
+- Organizer: event > Participants > Reports tab (`participant-reports.tsx`). `GET /client/events/:id/participant-reports`, `PATCH .../:reportId/status`. Block is the existing `PUT /client/participants/:id`.
+- Super Admin: `PATCH /participant-reports/:id/block` (participant_reports.edit), event only, centre popup.
+- One status and one block for both sides. Reports about the organizer or contact person go to Super Admin only; the organizer never gets the reporter's name.
+- No table change: `closed_by` NULL + `closed_at` = closed by the organizer; a staff block has the reason prefix "EventInvit team: " and an activity log line.
+- Fixed: report times were written in the computer's own time zone (5:30 ahead on an IST computer); now UTC.
+- A report of a deleted event offers no block.
+- Test: `node tests/participant-report-flow.test.js`. event-family and event-organizer-access were out of date (host picked as the participant; removed account link) and pass again.

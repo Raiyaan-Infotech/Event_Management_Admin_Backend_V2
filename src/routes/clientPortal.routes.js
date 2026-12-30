@@ -375,6 +375,9 @@ router.post('/events/:id/my-rsvp', guestRegistrationController.submitMyRsvp);
 router.get('/events/:id/participants', guestRegistrationController.participantsDirectory);
 // Report another participant of the event (2026-12-29). Read in admin -> Participant Reports.
 router.post('/events/:id/participants/:participantId/report', reportLimiter, require('../controllers/participantReport.controller').report);
+// The organizer reads and closes the reports of their own event (2026-12-30). Blocking is PUT /participants/:id.
+router.get('/events/:id/participant-reports', require('../controllers/participantReport.controller').listForOrganizer);
+router.patch('/events/:id/participant-reports/:reportId/status', require('../controllers/participantReport.controller').setStatusForOrganizer);
 
 /*
  * Wishlist. `/events/wishlist` is declared BEFORE `/events/:id` for the same

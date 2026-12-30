@@ -35,7 +35,8 @@ const refused = async (fn) => {
 
 (async () => {
     const joined = await EventParticipant.findOne({
-        where: { participant_client_id: { [Op.ne]: null } },
+        // Somebody else than the host: a host who joined their own event may of course edit.
+        where: { participant_client_id: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: sequelize.col('event.website_client_id') }] } },
         include: [{ model: Event, as: 'event', required: true, attributes: ['id', 'website_client_id', 'family_settings'] }],
     });
     if (!joined || !joined.event) {
