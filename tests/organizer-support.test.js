@@ -128,7 +128,7 @@ const cleanup = async () => {
         for (const bad of ['0', '1e3', 'abc', '99999999']) { r = await staff('GET', `/${bad}/messages`); ok(`odd organizer id ${bad} -> 404`, r.status === 404, r); }
 
         // ---- before the first message
-        r = await mine(anna, 'GET'); ok('no conversation yet: empty, and nothing is made', r.status === 200 && r.data.messages.length === 0 && r.data.title === 'EventInvit Support' && !await chatRow(anna), r);
+        r = await mine(anna, 'GET'); ok('no conversation yet: empty, and nothing is made', r.status === 200 && r.data.messages.length === 0 && r.data.title === 'EventInvit Support Team' && !await chatRow(anna), r);
         r = await mine(anna, 'GET', '/unread'); ok('badge 0', r.data.available === true && r.data.unread === 0, r);
         r = await staff('GET', `?search=${q}`); ok('staff see organizers without messages, not participants', r.data.organizers.length === 2 && r.data.organizers.every((o) => o.unread === 0 && o.last_message_at === null), r.data);
         r = await staff('GET', `/${ben.id}/messages`); ok('staff open an empty conversation', r.status === 200 && r.data.messages.length === 0 && r.data.organizer.email === ben.email, r);
@@ -168,7 +168,7 @@ const cleanup = async () => {
         ok('a double reply makes one message', answers.every((x) => x.status === 201) && await count(anna) === 3 && row.organizer_unread === 1 && row.last_message_side === 'team', [answers, row]);
         ok('staff see who answered', answers[0].data.message.staff_name === boss.full_name && (await sql('SELECT staff_user_id u FROM organizer_support_messages WHERE id = ?', [answers[0].data.message.id]))[0].u === boss.id, answers[0]);
         const bell = await sql('SELECT * FROM client_notifications WHERE website_client_id = ?', [anna.id]);
-        ok('one notification, without the staff name', bell.length === 1 && bell[0].type === 'organizer_support_reply' && bell[0].category === 'message' && bell[0].title === 'New message from EventInvit Support' && bell[0].body === 'How can we help?' && !bell[0].is_read, bell);
+        ok('one notification, without the staff name', bell.length === 1 && bell[0].type === 'organizer_support_reply' && bell[0].category === 'message' && bell[0].title === 'New message from EventInvit Support Team' && bell[0].body === 'How can we help?' && !bell[0].is_read, bell);
         r = await mine(anna, 'GET', '/unread'); ok('badge 1', r.data.unread === 1, r);
         r = await mine(anna, 'GET');
         ok('the organizer never gets a staff name', r.data.messages.at(-1).mine === false && !JSON.stringify(r.data).includes(boss.full_name) && !/staff/.test(JSON.stringify(r.data)), r.data);

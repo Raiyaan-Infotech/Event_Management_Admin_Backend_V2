@@ -16,14 +16,14 @@ const ApiError = require('../utils/apiError');
  * next message, from either side, opens the conversation again and is the start of a new request.
  *
  * An organizer is an account with is_client = 1. A person who only helps on somebody's event has no
- * chat of their own. The organizer always sees "EventInvit Support", never who of the staff wrote.
+ * chat of their own. The organizer always sees "EventInvit Support Team", never who of the staff wrote.
  */
 const MAX_BODY = 2000;
 const MAX_COMMENT = 500;
 const PHOTO_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
 const PHOTO_BYTES = 5 * 1024 * 1024;
 const PAGE_MAX = 50;
-const TEAM_NAME = 'EventInvit Support';
+const TEAM_NAME = 'EventInvit Support Team';
 const REPLY_TYPE = 'organizer_support_reply';
 const OTHER = { organizer: 'team', team: 'organizer' };
 
