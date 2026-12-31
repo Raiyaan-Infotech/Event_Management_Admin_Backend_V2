@@ -21,16 +21,19 @@ const photo = (req, res, next) => upload(req, res, (err) => {
     });
 });
 
-const admin = express.Router().use(isAuthenticated, extractCompanyContext, requireCompanyContext);
+const admin = express.Router().use(isAuthenticated, extractCompanyContext, requireCompanyContext, controller.here);
 admin.get('/', hasPermission('organizer_support.view'), controller.list);
 admin.get('/unread', hasPermission('organizer_support.view'), controller.unread);
 admin.get('/:clientId/messages', hasPermission('organizer_support.view'), controller.messages);
 admin.post('/:clientId/messages', hasPermission('organizer_support.edit'), photo, controller.send);
+admin.post('/:clientId/end', hasPermission('organizer_support.edit'), controller.end);
 
 /** Mounted inside clientPortal.routes, after its sign-in check. */
 const client = express.Router();
 client.get('/', controller.myMessages);
 client.get('/unread', controller.myUnread);
 client.post('/messages', supportChatLimiter, photo, controller.mySend);
+client.post('/end', supportChatLimiter, controller.myEnd);
+client.post('/requests/:id/feedback', supportChatLimiter, controller.myFeedback);
 
 module.exports = { admin, client };

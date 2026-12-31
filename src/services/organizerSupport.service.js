@@ -1,5 +1,5 @@
 const {
-    Sequelize, sequelize, OrganizerSupportChat, OrganizerSupportMessage, WebsiteClient, User,
+    Sequelize, sequelize, OrganizerSupportChat, OrganizerSupportMessage, OrganizerSupportRequest, OrganizerSupportPresence, WebsiteClient, User,
 } = require('../models');
 const { Op, QueryTypes, UniqueConstraintError } = Sequelize;
 const ApiError = require('../utils/apiError');
@@ -8,14 +8,18 @@ const ApiError = require('../utils/apiError');
  * Organizer Support (2026-12-30): one conversation per organizer account with the EventInvit team.
  *
  *   organizer   GET  /client/support-chat, /client/support-chat/unread
- *               POST /client/support-chat/messages
+ *               POST /client/support-chat/messages, /client/support-chat/end, /client/support-chat/requests/:id/feedback
  *   staff       GET  /organizer-support, /organizer-support/unread, /organizer-support/:clientId/messages
- *               POST /organizer-support/:clientId/messages
+ *               POST /organizer-support/:clientId/messages, /organizer-support/:clientId/end
+ *
+ * End chat (2026-12-31), by either side: the request is marked resolved and every message stays. The
+ * next message, from either side, opens the conversation again and is the start of a new request.
  *
  * An organizer is an account with is_client = 1. A person who only helps on somebody's event has no
  * chat of their own. The organizer always sees "EventInvit Support", never who of the staff wrote.
  */
 const MAX_BODY = 2000;
+const MAX_COMMENT = 500;
 const PHOTO_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
 const PHOTO_BYTES = 5 * 1024 * 1024;
 const PAGE_MAX = 50;
@@ -28,12 +32,12 @@ const pageSize = (v, fallback) => Math.min(whole(v) || fallback, PAGE_MAX);
 
 /* ── Both sides ──────────────────────────────────────────────────────────── */
 
-const cleanBody = (value) => {
+const cleanBody = (value, max = MAX_BODY) => {
     if (value !== undefined && value !== null && typeof value !== 'string') throw ApiError.validationError('Please write a message.');
     // Control characters show as boxes; line breaks and tabs stay.
     // eslint-disable-next-line no-control-regex
     const body = (value || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').trim();
-    if (body.length > MAX_BODY) throw ApiError.validationError(`Please keep the message under ${MAX_BODY} characters.`);
+    if (body.length > max) throw ApiError.validationError(`Please keep the message under ${max} characters.`);
     return body;
 };
 
@@ -86,21 +90,44 @@ const send = async (client, side, { body: rawBody, client_key: rawKey } = {}, fi
     try {
         return await sequelize.transaction(async (transaction) => {
             // The lock puts messages, counters and "seen" of one conversation in one order.
-            await OrganizerSupportChat.findByPk(chat.id, { transaction, lock: transaction.LOCK.UPDATE });
+            const locked = await OrganizerSupportChat.findByPk(chat.id, { transaction, lock: transaction.LOCK.UPDATE });
             const message = await OrganizerSupportMessage.create({ ...same, staff_user_id: staffUserId, body, ...media }, { transaction });
-            await chat.update({
+            await locked.update({
+                status: 'open',
                 last_message: preview(body, media.photo),
                 last_message_at: message.created_at,
                 last_message_side: side,
                 [`${OTHER[side]}_unread`]: sequelize.literal(`${OTHER[side]}_unread + 1`),
             }, { transaction });
-            return { message, chat, repeated: false };
+            return { message, chat: locked, repeated: false };
         });
     } catch (e) {
         await dropPhoto();
         if (!(e instanceof UniqueConstraintError)) throw e;
         return { message: await OrganizerSupportMessage.findOne({ where: same }), chat, repeated: true };
     }
+};
+
+/** Marks the request as resolved. Ending twice makes nothing: the first one stands. */
+const end = async (clientId, side, staffUserId = null) => {
+    const existing = await chatOf(clientId);
+    if (!existing) throw ApiError.badRequest('There are no messages in this chat yet.');
+    return sequelize.transaction(async (transaction) => {
+        const chat = await OrganizerSupportChat.findByPk(existing.id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (chat.status === 'resolved') return chat;
+        const newest = await OrganizerSupportMessage.max('id', { where: { chat_id: chat.id }, transaction });
+        if (!newest) throw ApiError.badRequest('There are no messages in this chat yet.');
+        await OrganizerSupportRequest.create({ chat_id: chat.id, last_message_id: newest, ended_side: side, staff_user_id: staffUserId }, { transaction });
+        await chat.update({ status: 'resolved' }, { transaction });
+        return chat;
+    });
+};
+
+/** `ended` = the request that was just closed; null while the conversation is open. */
+const statusOf = async (chat) => {
+    if (chat?.status !== 'resolved') return { status: 'open', ended: null };
+    const last = await OrganizerSupportRequest.findOne({ where: { chat_id: chat.id }, order: [['id', 'DESC']] });
+    return { status: 'resolved', ended: last && { id: last.id, ended_at: last.created_at, by: last.ended_side, feedback: last.feedback_status } };
 };
 
 /** `side` has seen everything up to `seenId`. A message that arrived meanwhile stays unread. */
@@ -141,6 +168,48 @@ const shape = (row, side, chat) => ({
     seen: row.sender_side === side && row.id <= Number(chat[`${OTHER[side]}_read_id`]),
 });
 
+/* ── Online / Offline ────────────────────────────────────────────────────────
+ * Both portals ask for the unread number every 30 seconds while their tab is on the screen, so
+ * "used in the last 3 minutes" (the rule of the other chats) is true presence. In a table, because
+ * the server runs as two processes.
+ */
+const TOUCH_EVERY_MS = 60 * 1000;
+const touched = new Map();
+/** `where` = { company_id } for the team, { website_client_id } for an organizer. Never throws. */
+const touch = async (where) => {
+    const key = JSON.stringify(where);
+    if (Date.now() - (touched.get(key) || 0) < TOUCH_EVERY_MS) return;
+    if (touched.size > 5000) touched.clear();
+    touched.set(key, Date.now());
+    try {
+        const last_seen_at = new Date();
+        const [changed] = await OrganizerSupportPresence.update({ last_seen_at }, { where });
+        if (!changed) await OrganizerSupportPresence.bulkCreate([{ ...where, last_seen_at }], { updateOnDuplicate: ['last_seen_at'] });
+    } catch (e) {
+        touched.delete(key);
+        console.error('[organizer support] presence not saved:', e.message);
+    }
+};
+const touchTeam = (companyId) => touch({ company_id: Number(companyId) });
+
+const presence = (seen) => ({ online: require('./clientWish.service').isOnlineAt(seen), last_seen_at: seen ? seen.toISOString() : null });
+
+const teamPresence = async (companyId) => {
+    const row = await OrganizerSupportPresence.findOne({ where: { company_id: companyId || 1 }, attributes: ['last_seen_at'] });
+    return presence(row?.last_seen_at);
+};
+
+/** Client id -> { online, last_seen_at }. The apps' presence goes by mobile number; an account without one has only its row here. */
+const organizerPresence = async (ids) => {
+    if (!ids.length) return () => presence(null);
+    const [byMobile, rows] = await Promise.all([
+        require('./clientWish.service').lastSeenOf(ids),
+        OrganizerSupportPresence.findAll({ where: { website_client_id: ids }, attributes: ['website_client_id', 'last_seen_at'] }),
+    ]);
+    const here = new Map(rows.map((r) => [r.website_client_id, r.last_seen_at]));
+    return (id) => presence([byMobile.get(id), here.get(id)].filter(Boolean).sort((a, b) => b - a)[0]);
+};
+
 /* ── The organizer ───────────────────────────────────────────────────────── */
 
 const isOrganizer = (caller) => !caller.is_contact_person && Number(caller.id) > 0 && !!caller.is_client;
@@ -152,13 +221,15 @@ const assertOrganizer = (caller) => {
 /** For the badge on Contact Us. `available: false` = this person has no support chat: hide the button. */
 const organizerUnread = async (caller) => {
     if (!isOrganizer(caller)) return { available: false, unread: 0 };
+    touch({ website_client_id: caller.id });
     return { available: true, unread: (await chatOf(caller.id))?.organizer_unread || 0 };
 };
 
 const organizerMessages = async (caller, query) => {
     assertOrganizer(caller);
+    touch({ website_client_id: caller.id });
     const chat = await chatOf(caller.id);
-    const { rows, has_more } = await pageOf(chat, 'organizer', query);
+    const [{ rows, has_more }, team, request] = await Promise.all([pageOf(chat, 'organizer', query), teamPresence(caller.company_id), statusOf(chat)]);
     if (chat?.organizer_unread) {
         // Read here, so the bell should not keep them as new.
         await require('../models').ClientNotification.update(
@@ -166,13 +237,35 @@ const organizerMessages = async (caller, query) => {
             { where: { website_client_id: caller.id, type: REPLY_TYPE, is_read: false } },
         ).catch((e) => console.error('[organizer support] notifications not marked read:', e.message));
     }
-    return { title: TEAM_NAME, messages: rows.map((r) => shape(r, 'organizer', chat)), has_more };
+    return { title: TEAM_NAME, team, request, messages: rows.map((r) => shape(r, 'organizer', chat)), has_more };
 };
 
 const organizerSend = async (caller, body, file) => {
     assertOrganizer(caller);
     const { message, chat } = await send(caller, 'organizer', body, file);
     return { message: shape(message, 'organizer', chat) };
+};
+
+const organizerEnd = async (caller) => {
+    assertOrganizer(caller);
+    return { request: await statusOf(await end(caller.id, 'organizer')) };
+};
+
+/** 1 to 5 stars with an optional comment, or `skip: true`. The first answer stands. */
+const organizerFeedback = async (caller, rawId, { rating, comment: rawComment, skip } = {}) => {
+    assertOrganizer(caller);
+    const id = whole(rawId);
+    const chat = id && await chatOf(caller.id);
+    const request = chat && await OrganizerSupportRequest.findOne({ where: { id, chat_id: chat.id } });
+    if (!request) throw ApiError.notFound('This request was not found.');
+
+    const answer = { feedback_status: 'skipped' };
+    if (skip !== true) {
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw ApiError.validationError('Please choose 1 to 5 stars.');
+        Object.assign(answer, { feedback_status: 'given', rating, comment: cleanBody(rawComment, MAX_COMMENT) || null });
+    }
+    await OrganizerSupportRequest.update({ ...answer, feedback_at: new Date() }, { where: { id, chat_id: chat.id, feedback_status: 'pending' } });
+    return { request: await statusOf(await chatOf(caller.id)) };
 };
 
 /* ── Staff ───────────────────────────────────────────────────────────────── */
@@ -223,16 +316,19 @@ const list = async (companyId, query = {}) => {
     const [rows, [{ total }], counts] = await Promise.all([
         sequelize.query(
             `SELECT c.id, c.name, c.company_name, c.email, c.dial_code, c.mobile, c.avatar_url, c.is_active,
-                    s.last_message, s.last_message_at, s.last_message_side, s.team_unread
+                    s.last_message, s.last_message_at, s.last_message_side, s.team_unread, s.status
                ${from} ORDER BY s.last_message_at IS NULL, s.last_message_at DESC, c.name, c.id LIMIT :limit OFFSET :offset`,
             { replacements, type: QueryTypes.SELECT },
         ),
         sequelize.query(`SELECT COUNT(*) AS total ${from}`, { replacements, type: QueryTypes.SELECT }),
         teamUnread(companyId),
     ]);
+    const seen = await organizerPresence(rows.map((r) => r.id));
     return {
         organizers: rows.map((r) => ({
             ...organizerShape(r),
+            online: seen(r.id).online,
+            status: r.status || 'open',
             last_message: r.last_message,
             last_message_at: r.last_message_at,
             last_message_mine: r.last_message_side === 'team',
@@ -254,8 +350,10 @@ const forStaff = async (rows, chat) => {
 const teamMessages = async (companyId, rawId, query) => {
     const client = await organizerFor(companyId, rawId);
     const chat = await chatOf(client.id);
-    const { rows, has_more } = await pageOf(chat, 'team', query);
-    return { organizer: organizerShape(client), messages: await forStaff(rows, chat), has_more };
+    const [{ rows, has_more }, seen, request] = await Promise.all([pageOf(chat, 'team', query), organizerPresence([client.id]), statusOf(chat)]);
+    // The feedback is only saved for now: no screen shows it.
+    if (request.ended) delete request.ended.feedback;
+    return { organizer: { ...organizerShape(client), ...seen(client.id) }, request, messages: await forStaff(rows, chat), has_more };
 };
 
 const teamSend = async (companyId, rawId, body, file, user) => {
@@ -269,7 +367,15 @@ const teamSend = async (companyId, rawId, body, file, user) => {
     return { message: (await forStaff([message], chat))[0] };
 };
 
+const teamEnd = async (companyId, rawId, user) => {
+    const client = await organizerFor(companyId, rawId);
+    const request = await statusOf(await end(client.id, 'team', user.id));
+    if (request.ended) delete request.ended.feedback;
+    return { request };
+};
+
 module.exports = {
-    organizerUnread, organizerMessages, organizerSend, list, teamUnread, teamMessages, teamSend,
+    organizerUnread, organizerMessages, organizerSend, organizerEnd, organizerFeedback,
+    list, teamUnread, teamMessages, teamSend, teamEnd, touchTeam,
     MAX_BODY, PHOTO_MIMES, PHOTO_BYTES, REPLY_TYPE,
 };

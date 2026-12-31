@@ -11,13 +11,16 @@ const path = require('path');
  * given them: developer and super admin have them already, other roles are ticked in Roles.
  */
 const SQL_FILE = path.join(__dirname, 'migrations/sql/20261230-organizer-support.sql');
+/** End chat, feedback and Online / Offline (2026-12-31). */
+const END_SQL_FILE = path.join(__dirname, 'migrations/sql/20261231-organizer-support-end.sql');
 const PERMISSIONS = [
     ['View Organizer Support', 'organizer_support.view'],
     ['Reply in Organizer Support', 'organizer_support.edit'],
 ];
 
-const ensureOrganizerSupport = async () => {
-    const { sequelize } = require('../models');
+const statementsOf = (file) => fs.readFileSync(file, 'utf8').replace(/^--.*$/gm, '').split(/;\s*$/m).map((s) => s.trim()).filter(Boolean);
+
+const ensureTables = async (sequelize) => {
     // The second table of the file: it marks the run as done.
     const [found] = await sequelize.query(
         "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organizer_support_messages'",
@@ -33,10 +36,33 @@ const ensureOrganizerSupport = async () => {
             { replacements: [name, slug] },
         );
     }
-    const statements = fs.readFileSync(SQL_FILE, 'utf8').replace(/^--.*$/gm, '').split(/;\s*$/m).map((s) => s.trim()).filter(Boolean);
-    for (const statement of statements) await sequelize.query(statement);
+    for (const statement of statementsOf(SQL_FILE)) await sequelize.query(statement);
     console.log('[organizer support] tables and permissions ready');
     return true;
+};
+
+const ensureEndChat = async (sequelize) => {
+    // The last table of the file: it marks the run as done.
+    const [found] = await sequelize.query(
+        "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organizer_support_presence'",
+    );
+    const [column] = await sequelize.query(
+        "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'organizer_support_chats' AND COLUMN_NAME = 'status'",
+    );
+    if (found.length && column.length) return false;
+    for (const statement of statementsOf(END_SQL_FILE)) {
+        await sequelize.query(statement).catch((e) => {
+            if (e.original?.code !== 'ER_DUP_FIELDNAME') throw e; // added before, or by the other PM2 process
+        });
+    }
+    console.log('[organizer support] end chat, feedback and presence ready');
+    return true;
+};
+
+const ensureOrganizerSupport = async () => {
+    const { sequelize } = require('../models');
+    const made = await ensureTables(sequelize);
+    return (await ensureEndChat(sequelize)) || made;
 };
 
 module.exports = { ensureOrganizerSupport };

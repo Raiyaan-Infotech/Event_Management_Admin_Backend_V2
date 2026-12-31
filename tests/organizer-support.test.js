@@ -46,10 +46,20 @@ const cleanup = async () => {
     await ensureOrganizerSupport();
     ok('second start changes nothing', (await ensureOrganizerSupport()) === false);
     if (!(await sql('SELECT COUNT(*) n FROM organizer_support_chats'))[0].n) {
+        await sql('DROP TABLE organizer_support_requests');
+        await sql('DROP TABLE organizer_support_presence');
         await sql('DROP TABLE organizer_support_messages');
         await sql('DROP TABLE organizer_support_chats');
         const both = await Promise.allSettled([ensureOrganizerSupport(), ensureOrganizerSupport()]);
         ok('two copies starting at once both succeed', both.every((x) => x.status === 'fulfilled'), both.map((x) => x.reason?.message));
+        // The live database has the first two tables only.
+        await sql('DROP TABLE organizer_support_requests');
+        await sql('DROP TABLE organizer_support_presence');
+        await sql('ALTER TABLE organizer_support_chats DROP COLUMN status');
+        const update = await Promise.allSettled([ensureOrganizerSupport(), ensureOrganizerSupport()]);
+        ok('the update on the tables of 30 Dec, two copies at once', update.every((x) => x.status === 'fulfilled') && (await sql("SHOW COLUMNS FROM organizer_support_chats LIKE 'status'")).length === 1, update.map((x) => x.reason?.message));
+        await sql('DROP TABLE organizer_support_presence');
+        ok('an update that stopped halfway is finished at the next start', (await ensureOrganizerSupport()) === true && (await ensureOrganizerSupport()) === false);
     }
     ok('the two permissions exist once', (await sql("SELECT slug FROM permissions WHERE slug IN ('organizer_support.view', 'organizer_support.edit')")).length === 2);
     await cleanup();
@@ -211,6 +221,69 @@ const cleanup = async () => {
         r = await mine(anna, 'POST', '/messages', form({ client_key: key() }, Buffer.alloc(5 * 1024 * 1024 + 1))); ok('over 5 MB -> 400 with the reason', r.status === 400 && /5MB/.test(r.message), r);
         r = await mine(anna, 'POST', '/messages', form({ client_key: 'x' })); ok('a bad key stores no picture', r.status === 422 && stored.length === photos, r);
 
+        // ---- End chat and feedback
+        const chatty = await person(8), other = await person(9);
+        const endMine = (c) => mine(c, 'POST', '/end', {});
+        const rate = (c, id, body) => mine(c, 'POST', `/requests/${id}/feedback`, body);
+        const endings = async (c) => sql('SELECT q.* FROM organizer_support_requests q JOIN organizer_support_chats s ON s.id = q.chat_id WHERE s.website_client_id = ? ORDER BY q.id', [c.id]);
+        r = await endMine(chatty); ok('End chat without messages -> 400, nothing is made', r.status === 400 && !await chatRow(chatty), r);
+        r = await staff('POST', `/${chatty.id}/end`); ok('the same for staff', r.status === 400, r);
+        r = await go('POST', '/client/support-chat/end', {}); ok('End chat, not signed in -> 401', r.status === 401, r);
+        r = await endMine(guest); ok('a participant account cannot end a chat', r.status === 403, r);
+        await say(chatty, 'please help'); await reply(chatty, 'done'); await say(other, 'mine stays open');
+        r = await mine(chatty, 'GET'); ok('open before', r.data.request.status === 'open' && r.data.request.ended === null, r.data?.request);
+        r = await go('POST', `/client/support-chat/end?website_client_id=${chatty.id}`, { website_client_id: chatty.id, clientId: chatty.id }, as(other));
+        ok('an organizer ends only their own chat', r.status === 200 && (await chatRow(chatty)).status === 'open' && (await chatRow(other)).status === 'resolved', r);
+        const ends = await Promise.all([1, 2, 3].map(() => endMine(chatty)));
+        let ended = await endings(chatty);
+        ok('End chat three times at once: one request, resolved', ends.every((x) => x.status === 200 && x.data.request.status === 'resolved' && x.data.request.ended.feedback === 'pending' && x.data.request.ended.by === 'organizer') && ended.length === 1 && ended[0].ended_side === 'organizer' && ended[0].staff_user_id === null, [ends, ended]);
+        r = await mine(chatty, 'GET'); ok('every message stays', r.data.messages.length === 2 && r.data.request.ended.id === ended[0].id, r.data);
+        r = await staff('GET', `/${chatty.id}/messages`); ok('staff see resolved, not the feedback', r.data.request.status === 'resolved' && !('feedback' in r.data.request.ended), r.data?.request);
+        r = await staff('GET', `?search=${encodeURIComponent('90000 07308')}`); ok('the list says resolved', r.data.organizers[0]?.status === 'resolved', r.data?.organizers);
+        const first1 = ended[0].id;
+        for (const [label, body] of [['nothing', {}], ['0 stars', { rating: 0 }], ['6 stars', { rating: 6 }], ['half a star', { rating: 4.5 }], ['stars as text', { rating: '5' }], ['a long comment', { rating: 5, comment: 'a'.repeat(501) }], ['an object as comment', { rating: 5, comment: { a: 1 } }]]) {
+            r = await rate(chatty, first1, body); ok(`feedback refused: ${label}`, r.status === 422, r);
+        }
+        r = await rate(other, first1, { rating: 1 }); ok("nobody rates another's request", r.status === 404 && (await endings(chatty))[0].feedback_status === 'pending', r);
+        for (const bad of ['0', 'abc', '99999999']) { r = await rate(chatty, bad, { rating: 5 }); ok(`odd request id ${bad} -> 404`, r.status === 404, r); }
+        r = await rate(chatty, first1, { rating: 4, comment: '  Quick answer 👍 ' }); ended = await endings(chatty);
+        ok('stars and comment are saved', r.status === 200 && r.data.request.ended.feedback === 'given' && ended[0].rating === 4 && ended[0].comment === 'Quick answer 👍' && ended[0].feedback_at, [r, ended]);
+        await rate(chatty, first1, { rating: 1 }); await rate(chatty, first1, { skip: true }); ended = await endings(chatty);
+        ok('the first answer stands', ended[0].rating === 4 && ended[0].feedback_status === 'given', ended);
+        await say(chatty, 'one more thing'); r = await mine(chatty, 'GET');
+        ok('the next message opens it again', r.data.request.status === 'open' && r.data.messages.length === 3, r.data?.request);
+        const only = (await sql("SELECT id FROM permissions WHERE slug = 'organizer_support.view'"))[0];
+        if (role && !had) {
+            await sql('INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)', [role.id, only.id]);
+            try { r = await staff('POST', `/${chatty.id}/end`, undefined, { user: plain }); ok('view permission alone cannot end a chat', r.status === 403 && (await chatRow(chatty)).status === 'open', r); } finally { await sql('DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?', [role.id, only.id]); }
+        }
+        r = await staff('POST', `/${guest.id}/end`); ok('staff cannot end the chat of a participant account', r.status === 404, r);
+        r = await staff('POST', `/${chatty.id}/end`); ended = await endings(chatty);
+        ok('staff end the second request; who did it is kept, unread stays', r.status === 200 && !('feedback' in r.data.request.ended) && ended.length === 2 && ended[1].ended_side === 'team' && ended[1].staff_user_id === boss.id && ended[1].last_message_id > ended[0].last_message_id && (await chatRow(chatty)).team_unread === 1, [r, ended]);
+        r = await mine(chatty, 'GET'); ok('the organizer is asked, without a staff name', r.data.request.ended.by === 'team' && r.data.request.ended.feedback === 'pending' && !/staff/.test(JSON.stringify(r.data)), r.data?.request);
+        r = await rate(chatty, ended[1].id, { skip: true }); ended = await endings(chatty);
+        ok('skipped is saved', r.data.request.ended.feedback === 'skipped' && ended[1].feedback_status === 'skipped' && ended[1].rating === null, [r, ended]);
+        const again = key(); await reply(chatty, 'reopened by staff', again); await endMine(chatty); await reply(chatty, 'reopened by staff', again);
+        ok('staff can open it again; a late repeat of an old message does not', (await chatRow(chatty)).status === 'resolved' && (await endings(chatty)).length === 3);
+
+        // ---- Online / Offline
+        const nap = () => new Promise((done) => { setTimeout(done, 150); });
+        const ago = (min) => new Date(Date.now() - min * 60000);
+        const mailOnly = await person(10, { mobile: null, email: 'qa.support.mailonly@example.invalid' });
+        await say(mailOnly, 'hello'); await nap();
+        r = await staff('GET', `/${mailOnly.id}/messages`); ok('an organizer without a mobile number is online while using it', r.data.organizer.online === true && !!r.data.organizer.last_seen_at || (await mine(mailOnly, 'GET', '/unread'), await nap(), (await staff('GET', `/${mailOnly.id}/messages`)).data.organizer.online === true), r.data?.organizer);
+        await mine(mailOnly, 'GET', '/unread'); await nap();
+        ok('one presence row per person', (await sql('SELECT COUNT(*) n FROM organizer_support_presence WHERE website_client_id = ?', [mailOnly.id]))[0].n === 1);
+        await m.OrganizerSupportPresence.update({ last_seen_at: ago(4) }, { where: { website_client_id: mailOnly.id } });
+        r = await staff('GET', `/${mailOnly.id}/messages`); ok('4 minutes later: offline, with the time', r.data.organizer.online === false && Math.abs(Date.parse(r.data.organizer.last_seen_at) - ago(4)) < 5000, r.data?.organizer);
+        r = await staff('GET', `/${chatty.id}/messages`); ok('an organizer with a mobile number: online', r.data.organizer.online === true, r.data?.organizer);
+        const never = await person(11);
+        r = await staff('GET', `/${never.id}/messages`); ok('never here: offline, no time', r.data.organizer.online === false && r.data.organizer.last_seen_at === null, r.data?.organizer);
+        r = await mine(chatty, 'GET'); ok('the team is online after staff used the admin portal', r.data.team.online === true, r.data?.team);
+        const teamWas = await m.OrganizerSupportPresence.findOne({ where: { company_id: 1 } });
+        await teamWas.update({ last_seen_at: ago(4) });
+        r = await mine(chatty, 'GET'); ok('4 minutes later the team is offline', r.data.team.online === false && !!r.data.team.last_seen_at, r.data?.team);
+
         // ---- limit
         await sql('DELETE FROM rate_limit_hits WHERE rl_key = ?', [`support-chat:${ben.id}`]);
         let last;
@@ -222,6 +295,7 @@ const cleanup = async () => {
         const benHas = await count(ben);
         const files = await m.sequelize.transaction(async (transaction) => erase(await m.WebsiteClient.unscoped().findByPk(anna.id, { transaction, lock: true }), transaction));
         const [left] = await sql('SELECT COUNT(*) n FROM organizer_support_messages x LEFT JOIN organizer_support_chats s ON s.id = x.chat_id WHERE s.id IS NULL');
+        ok('deleting the account removes its presence', (await sql('SELECT COUNT(*) n FROM organizer_support_presence WHERE website_client_id = ?', [anna.id]))[0].n === 0);
         ok('deleting the account removes the chat, messages and pictures', !await chatRow(anna) && left.n === 0 && files.filter((f) => /organizer-support/.test(f)).length === 3, files);
         r = await staff('GET', `/${anna.id}/messages`); ok('staff no longer find it', r.status === 404, r);
         ok("others' chats stay", await count(ben) === benHas && benHas > 0);

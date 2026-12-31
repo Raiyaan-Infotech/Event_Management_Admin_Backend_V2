@@ -12,6 +12,8 @@ module.exports = (sequelize) => sequelize.define('OrganizerSupportChat', {
     organizer_unread: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
     team_read_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
     organizer_read_id: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
+    /** open | resolved (somebody chose End chat). The next message opens it again. */
+    status: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'open' },
 }, {
     tableName: 'organizer_support_chats', timestamps: true, createdAt: 'created_at', updatedAt: 'updated_at',
 });

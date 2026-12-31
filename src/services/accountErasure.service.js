@@ -50,7 +50,8 @@ const OWN_ROWS = [
     ['client_sales_enquiries', 'website_client_id'],
     ['leads', 'website_client_id'], // notes, replies, events and follow-ups go with it
     ['availability_requests', 'website_client_id'],
-    ['organizer_support_chats', 'website_client_id'], // the messages go with it
+    ['organizer_support_chats', 'website_client_id'], // the messages and the feedback go with it
+    ['organizer_support_presence', 'website_client_id'],
     // As a host. No live event is left, so these are remains of deleted ones and the guest book.
     ['events', 'website_client_id'],
     ['guest_reminders', 'website_client_id'],
