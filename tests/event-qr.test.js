@@ -24,12 +24,13 @@ const ok = (label, cond, extra = '') => {
 const refused = async (fn) => { try { await fn(); return null; } catch (e) { return e.message; } };
 
 (async () => {
-    const event = await Event.findOne({ attributes: ['id', 'name', 'website_client_id', 'tagline', 'qr_token', 'qr_version', 'qr_issued_at'] });
+    const event = await Event.findOne({ attributes: ['id', 'name', 'website_client_id', 'tagline', 'qr_token', 'qr_version', 'qr_issued_at', 'contact_phone', 'contact_email'] });
     if (!event) { console.log('SKIP  no event on this database'); process.exit(0); }
     const id = event.id;
     const owner = event.website_client_id;
     const original = {
         qr_token: event.qr_token, qr_version: event.qr_version, qr_issued_at: event.qr_issued_at, tagline: event.tagline,
+        contact_phone: event.contact_phone, contact_email: event.contact_email,
     };
 
     try {
@@ -68,6 +69,16 @@ const refused = async (fn) => { try { await fn(); return null; } catch (e) { ret
         // ── The host decode reads the live event too ──────────────────────
         const decoded = await eventService.resolveQrToken(code);
         ok('the host decode reads the live event', decoded && decoded.event && decoded.event.id === id);
+
+        // ── The invitation page's organizer contact (2026-12-31) ──────────
+        await Event.update({ contact_phone: '+91 90000 00001', contact_email: 'host@example.test' }, { where: { id } });
+        const invite = await registration.resolveInvite(code);
+        ok('the invitation gives the organizer contact',
+            invite.organizer_contact?.phone === '+91 90000 00001' && invite.organizer_contact?.email === 'host@example.test');
+        ok('but not inside the event', !JSON.stringify(invite.event).includes('90000 00001') && !JSON.stringify(invite.event).includes('host@example.test'));
+        ok('and the signed-in scan still has none', !JSON.stringify(await eventService.resolveQrToken(code)).includes('90000 00001'));
+        await Event.update({ contact_phone: null, contact_email: null }, { where: { id } });
+        ok('no contact on the event = none sent', (await registration.resolveInvite(code)).organizer_contact === null);
 
         // ── Bad codes ─────────────────────────────────────────────────────
         ok('a tampered code is refused', !!(await refused(() => registration.eventFromToken(`${code.slice(0, -2)}xx`))));

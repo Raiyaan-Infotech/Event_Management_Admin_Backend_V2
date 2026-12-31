@@ -2839,3 +2839,9 @@ Jamal: "1.fix 2.fix 3.tell me (dead code) / product name as the domain shows = E
 - Fixed: report times were written in the computer's own time zone (5:30 ahead on an IST computer); now UTC.
 - A report of a deleted event offers no block.
 - Test: `node tests/participant-report-flow.test.js`. event-family and event-organizer-access were out of date (host picked as the participant; removed account link) and pass again.
+
+## 2026-12-31 — View Invitation page: new design live, organizer contact added (backend + client portal)
+- New design (client de98d1d) is live. Under the QR: "Need help? Contact the organizer" with the name, phone (tap to call) and email of the event's contact person. Jamal's decision; anybody with the invitation link can read them.
+- `POST /public/events/qr/resolve` now also returns `organizer_contact` {phone, email}, or null when the event has neither (the card is then hidden). Not in `publicEvent`: the signed-in scan and the other readers still get no contact.
+- Google Play is in closed testing: Download shows "not found" to anybody who is not a tester.
+- Tests: event-qr 18, access-control 155, event-join-rsvp 27; page in the browser at 320, 390, 1280 and as iPhone. NOT tested: a real phone.

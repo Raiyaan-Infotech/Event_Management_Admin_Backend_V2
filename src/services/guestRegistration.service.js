@@ -214,6 +214,14 @@ const resolveInvite = async (token) => {
 
     return {
         event: publicEvent(event),
+        /*
+          "Contact the organizer" on the invitation page (Jamal, 2026-12-31). Anybody holding the
+          invitation link can read it. Kept out of `publicEvent`: every other reader of the event
+          still gets no number or email.
+        */
+        organizer_contact: event.contact_phone || event.contact_email
+            ? { phone: event.contact_phone || null, email: event.contact_email || null }
+            : null,
         relationship_options: relationships.map((r) => ({ id: r.id, name: r.name })),
         food_preference_options: foods.map((r) => ({ id: r.id, name: r.name })),
         /** Whether the form should ask "Will you be attending?" — see rsvpEnabledFor. */
