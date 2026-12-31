@@ -135,12 +135,12 @@ const resolveContactPerson = async (req, code, preferred) => {
         person_kind: 'contact_person',
         person_id: cp.id,
         role: 'contact_person',
-        name: String(event.organizer || '').trim() || 'Contact Person',
+        name: String(event.organizer || '').trim() || 'Organizer',
         photo: event.organizer_image || null,
         dial_code: cp.mobile.startsWith('+') ? splitFull(cp.mobile).dialCode : '+91',
         mobile: cp.mobile.startsWith('+') ? splitFull(cp.mobile).national : cp.mobile,
         email: event.contact_email || null,
-        relation: 'Contact Person',
+        relation: 'Organizer',
         event,
     };
 };

@@ -89,7 +89,7 @@ const lookup = async (req, eventId, rawToken) => {
     const parsed = personQr.parse(token);
     if (!parsed) throw ApiError.badRequest('This QR code is not valid.');
     if (parsed.kind !== 'client') {
-        throw ApiError.badRequest("This is a contact person's QR code. Please scan the participant's QR code.");
+        throw ApiError.badRequest("This is an organizer's QR code. Please scan the participant's QR code.");
     }
 
     const client = await WebsiteClient.findOne({

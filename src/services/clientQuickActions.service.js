@@ -193,7 +193,7 @@ const get = async (caller) => {
 const save = async (caller, slugs) => {
     const clientId = caller.id;
     if (caller.is_contact_person) {
-        throw ApiError.forbidden('As an event contact person, your Quick Actions follow the event.');
+        throw ApiError.forbidden('As an event organizer, your Quick Actions follow the event.');
     }
     const client = await WebsiteClient.findByPk(clientId, { attributes: ['id', 'quick_actions'] });
     if (!client) throw ApiError.notFound('Account not found.');

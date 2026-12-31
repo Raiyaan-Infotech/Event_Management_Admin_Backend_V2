@@ -76,7 +76,7 @@ const MODULES = [
     {
         slug: 'event_responsibilities',
         name: 'Responsibilities',
-        description: 'Manage the Contact Person responsibilities per event category',
+        description: 'Manage the organizer responsibilities per event category',
         label: 'Responsibilities',
     },
     // Template → Home Screen Templates (2026-10-30): mobile app home screen

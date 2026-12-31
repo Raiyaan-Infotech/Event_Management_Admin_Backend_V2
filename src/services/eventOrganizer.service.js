@@ -185,7 +185,7 @@ const contactPersonFor = async (mobile, vendorId) => {
         dialCode,
         vendorId: Number(vendorId),
         companyId: newest.company_id ?? null,
-        name: String(newest.organizer || '').trim() || 'Contact Person',
+        name: String(newest.organizer || '').trim() || 'Organizer',
         photo: newest.organizer_image || null,
         events: events.length,
         ownerId: Number(newest.website_client_id) || null,

@@ -529,7 +529,7 @@ const refreshSession = asyncHandler(async (req, res) => {
             .contactPersonFor(decoded.full, decoded.vendorId);
         if (!cp) {
             return ApiResponse.error(res, decoded.full
-                ? 'You are no longer the contact person of an event.'
+                ? 'You are no longer the organizer of an event.'
                 : 'Please sign in again with the code sent to your mobile number.', 401);
         }
         return ApiResponse.success(res, await contactPersonPayload(cp), 'Session refreshed');

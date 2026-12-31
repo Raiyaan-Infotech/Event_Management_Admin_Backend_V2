@@ -115,7 +115,7 @@ const shapeMessages = async (rows, viewerId, event = null) => {
     const guests = event && guestIds.length ? await participantsOf(event.id, guestIds) : new Map();
     const nameOf = (m) => {
         const own = guests.get(Number(m.sender_client_id))?.name || names.get(Number(m.sender_client_id))?.name || null;
-        return m.sender_side === 'team' ? event?.organizer || own || 'Contact Person' : own;
+        return m.sender_side === 'team' ? event?.organizer || own || 'Organizer' : own;
     };
     const quoteOf = new Map(quoted.map((q) => [Number(q.id), {
         id: q.id,
@@ -405,7 +405,7 @@ const postTeamMessage = async (event, chat, senderId, rawBody, file, rawReplyTo 
     // (in-app / push). The old built-in bell only while no template exists for it.
     const bell = () => require('./clientNotification.service').notify(chat.participant_client_id, {
         type: 'contact_chat_reply',
-        title: `${event.organizer || 'The contact person'} replied`,
+        title: `${event.organizer || 'The organizer'} replied`,
         body: lineOf(body, media?.photo),
         eventId: event.id,
         meta: { chat_id: chat.id },

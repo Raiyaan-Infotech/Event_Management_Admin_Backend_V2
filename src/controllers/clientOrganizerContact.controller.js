@@ -101,7 +101,7 @@ const getContact = asyncHandler(async (req, res) => {
     return ApiResponse.success(
         res,
         { contact: buildPayload(event) },
-        'Contact person retrieved',
+        'Organizer retrieved',
     );
 });
 
@@ -169,7 +169,7 @@ const updateContact = asyncHandler(async (req, res) => {
         res,
         { contact: buildPayload(event) },
         Object.keys(patch).length > 0
-            ? 'Contact details updated successfully'
+            ? 'Organizer details updated successfully'
             : 'No changes supplied',
     );
 });
@@ -206,7 +206,7 @@ const uploadPhoto = asyncHandler(async (req, res) => {
  */
 const ownerEventMenus = async (req) => {
     if (req.organizerClient) {
-        throw ApiError.forbidden('Only the event owner can change the contact person\'s menus.');
+        throw ApiError.forbidden('Only the event owner can change the organizer\'s menus.');
     }
     const ownerId = req.websiteClient.id;
     const exists = await Event.findOne({
@@ -234,7 +234,7 @@ const shapeMenus = (additional, allowed) => additional.map((m) => ({
 
 const getContactMenus = asyncHandler(async (req, res) => {
     const { additional, allowed } = await ownerEventMenus(req);
-    return ApiResponse.success(res, { menus: shapeMenus(additional, allowed) }, 'Contact person menus retrieved');
+    return ApiResponse.success(res, { menus: shapeMenus(additional, allowed) }, 'Organizer menus retrieved');
 });
 
 const updateContactMenus = asyncHandler(async (req, res) => {
@@ -249,7 +249,7 @@ const updateContactMenus = asyncHandler(async (req, res) => {
     return ApiResponse.success(
         res,
         { menus: shapeMenus(additional, ids) },
-        'Contact person menus updated successfully',
+        'Organizer menus updated successfully',
     );
 });
 
@@ -265,7 +265,7 @@ const updateContactMenus = asyncHandler(async (req, res) => {
  */
 const ownerEventResponsibilities = async (req) => {
     if (req.organizerClient) {
-        throw ApiError.forbidden('Only the event owner can assign the contact person\'s responsibilities.');
+        throw ApiError.forbidden('Only the event owner can assign the organizer\'s responsibilities.');
     }
     const row = await Event.findOne({
         where: { id: req.params.id, website_client_id: req.websiteClient.id },
@@ -286,7 +286,7 @@ const getContactResponsibilities = asyncHandler(async (req, res) => {
     return ApiResponse.success(
         res,
         { responsibilities: shapeResponsibilities(all, picked) },
-        'Contact person responsibilities retrieved',
+        'Organizer responsibilities retrieved',
     );
 });
 

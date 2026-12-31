@@ -57,7 +57,7 @@ const CATALOGUE = [
     { slug: 'venue', name: 'Venue', group: 'core', web: 1, mob: 1, icon: 'mdi:map-marker-outline', color: '#EF4444' },
     { slug: 'gallery', name: 'Media', group: 'core', web: 1, mob: 1, icon: 'mdi:image-multiple', color: '#EC4899' },
     { slug: 'rsvp', name: 'RSVP', group: 'core', web: 1, mob: 1, icon: 'mdi:clipboard-check-outline', color: '#10B981' },
-    { slug: 'contact-us', name: 'Contact Us', group: 'core', web: 1, mob: 1, icon: 'mdi:phone-outline', color: '#0D9488' },
+    { slug: 'contact-us', name: 'Contact Organizer', group: 'core', web: 1, mob: 1, icon: 'mdi:phone-outline', color: '#0D9488' },
     { slug: 'family', name: 'Family', group: 'app', web: 0, mob: 1, icon: 'mdi:account-group', color: '#8B5CF6' },
     { slug: 'participants', name: 'Participants', group: 'app', web: 0, mob: 1, icon: 'mdi:clipboard-list-outline', color: '#0EA5E9' },
     { slug: 'invite-share', name: 'Invite & Share', group: 'app', web: 0, mob: 1, icon: 'mdi:share-variant', color: '#14B8A6' },

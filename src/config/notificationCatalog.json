@@ -4153,17 +4153,17 @@
    ],
    "suggested": {
     "email": {
-     "subject": "You're the contact person for {{event_name}}",
+     "subject": "You're the organizer for {{event_name}}",
      "preheader": "{{organizer}} has asked you to help guests.",
      "heading": "You have a new role",
-     "body": "<p>Hi {{contact_person_name}}, {{organizer}} has named you contact person for {{event_name}}. Guests can reach you for help with the event.</p>\n<p><strong>Your responsibilities:</strong> {{responsibilities}}</p>",
+     "body": "<p>Hi {{contact_person_name}}, {{organizer}} has named you the organizer of {{event_name}}. Guests can reach you for help with the event.</p>\n<p><strong>Your responsibilities:</strong> {{responsibilities}}</p>",
      "button_label": "Open the EventInvit app",
      "button_url": "{{app_link}}",
-     "footer": "Sign in to the app with this mobile number: {{contact_phone}}. You are receiving this because {{organizer}} named you contact person for {{event_name}}."
+     "footer": "Sign in to the app with this mobile number: {{contact_phone}}. You are receiving this because {{organizer}} named you the organizer of {{event_name}}."
     },
     "in_app": {
      "title": "You have a new role",
-     "content": "Hi {{contact_person_name}}, {{organizer}} has named you contact person for {{event_name}}. Guests can reach you for help with the event."
+     "content": "Hi {{contact_person_name}}, {{organizer}} has named you the organizer of {{event_name}}. Guests can reach you for help with the event."
     }
    }
   },
@@ -4196,14 +4196,14 @@
      "subject": "{{otp}} is your EventInvit login code",
      "preheader": "This code expires in {{otp_minutes}} minutes.",
      "heading": "Your login code",
-     "body": "<p>Hi {{contact_person_name}}, use this code to sign in as contact person for {{event_name}}:</p>\n<p><strong>Code:</strong> {{otp}}</p>",
+     "body": "<p>Hi {{contact_person_name}}, use this code to sign in as the organizer of {{event_name}}:</p>\n<p><strong>Code:</strong> {{otp}}</p>",
      "button_label": "",
      "button_url": "",
      "footer": "The code expires in {{otp_minutes}} minutes. Never share it. If you did not try to sign in, ignore this email."
     },
     "in_app": {
      "title": "Your login code",
-     "content": "Hi {{contact_person_name}}, use this code to sign in as contact person for {{event_name}}:"
+     "content": "Hi {{contact_person_name}}, use this code to sign in as the organizer of {{event_name}}:"
     },
     "whatsapp": {
      "template_name": "eventinvit_login_otp",
@@ -4254,7 +4254,7 @@
      "body": "<p>Hi {{contact_person_name}}, {{organizer}} has updated what you look after for {{event_name}}.</p>\n<p><strong>Your responsibilities:</strong> {{responsibilities}}</p>",
      "button_label": "Open the app",
      "button_url": "{{app_link}}",
-     "footer": "You are receiving this because {{organizer}} named you contact person for {{event_name}}."
+     "footer": "You are receiving this because {{organizer}} named you the organizer of {{event_name}}."
     },
     "in_app": {
      "title": "Your role was updated",

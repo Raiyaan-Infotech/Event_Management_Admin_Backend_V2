@@ -180,7 +180,7 @@ const changeMyPassword = asyncHandler(async (req, res) => {
  */
 const deleteMyAccount = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
-        throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
+        throw ApiError.forbidden('There is no account to delete — you are signed in as an event organizer.');
     }
     // The body carries the proof: { password } or { code } — see accountDeletion.service.js.
     await accountDeletion.confirm(req.websiteClient.id, req.body);
@@ -192,7 +192,7 @@ const deleteMyAccount = asyncHandler(async (req, res) => {
 /** What the delete screen shows: ways to confirm, live events, unused booked dates. */
 const deletionSummary = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
-        throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
+        throw ApiError.forbidden('There is no account to delete — you are signed in as an event organizer.');
     }
     return ApiResponse.success(res, await accountDeletion.summary(req.websiteClient.id), 'Account deletion');
 });
@@ -200,7 +200,7 @@ const deletionSummary = asyncHandler(async (req, res) => {
 /** Body: { method: 'mobile' | 'email' }. The address is always the account's own. */
 const requestDeletionCode = asyncHandler(async (req, res) => {
     if (req.contactPerson) {
-        throw ApiError.forbidden('There is no account to delete — you are signed in as an event contact person.');
+        throw ApiError.forbidden('There is no account to delete — you are signed in as an event organizer.');
     }
     const result = await accountDeletion.requestCode(req.websiteClient.id, req.body.method);
     logger.logRequest(req, `Account deletion code requested: ${req.websiteClient.id}`);
